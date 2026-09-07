@@ -71,11 +71,11 @@ Anything not in those three is out of scope for v1.
 
 ### How to Make Changes
 
-1. **Create a bone** to track your work: `maw exec default -- bn create --title "..." --description "..."`
-2. **Create a workspace** for your changes: `maw ws create <bone-id> --from main --description "<bone-title>"` — use the bone ID as workspace name; this gives you `ws/<bone-id>/`
-3. **Edit files in your workspace** (`ws/<name>/`), never in `ws/default/`
+1. **Create a bone** to track your work: `bn create --title "..." --description "..."`
+2. **Create a workspace** for your changes: `maw ws create <bone-id> --from main --description "<bone-title>"` — use the bone ID as workspace name; this gives you `.maw/workspaces/<bone-id>/`
+3. **Edit files in your workspace** (`.maw/workspaces/<name>/`), never in the trunk at the repo root
 4. **Merge when done**: `maw ws merge <name> --into default --destroy --message "feat: <bone-title>"` (use conventional commit prefix: `feat:`, `fix:`, `chore:`, etc.; swap `default` for a change id when merging back into a tracked change)
-5. **Close the bone**: `maw exec default -- bn done <id>`
+5. **Close the bone**: `bn done <id>`
 
 Do not create git branches manually — `maw ws create` handles branching for you. See [worker-loop.md](.agents/edict/worker-loop.md) for the full triage → start → work → finish cycle.
 
@@ -92,42 +92,41 @@ Do not create git branches manually — `maw ws create` handles branching for yo
 
 ### Directory Structure
 
-This project uses a **bare repo** layout. Source files live in workspaces under `ws/`, not at the project root.
+This project uses the **root** layout. The project root is the trunk working copy — source files, `.bones/`, config, and `AGENTS.md` live there. Extra agent workspaces live under `.maw/workspaces/`.
 
 ```
-project-root/          ← bare repo (no source files here)
-├── ws/
-│   ├── default/       ← main working copy (AGENTS.md, .bones/, src/, etc.)
-│   ├── bn-1abc/       ← agent workspace (named after bone ID)
-│   └── bn-2def/       ← another agent workspace
-├── .manifold/         ← maw metadata/artifacts
-├── .git/              ← git data (core.bare=true)
-└── AGENTS.md          ← stub redirecting to ws/default/AGENTS.md
+project-root/              ← trunk working copy (AGENTS.md, .bones/, src/, etc.)
+├── src/, AGENTS.md, …     ← your project files, edited here directly
+├── .maw/
+│   ├── workspaces/
+│   │   ├── bn-1abc/       ← agent workspace (named after bone ID)
+│   │   └── bn-2def/       ← another agent workspace
+│   └── manifold/          ← maw metadata/artifacts
+└── .git/                  ← git data
 ```
 
 **Key rules:**
-- `ws/default/` is the main workspace — bones, config, and project files live here
-- **Never merge or destroy the default workspace.** It is where other branches merge INTO, not something you merge.
-- Agent workspaces (`ws/<name>/`) are isolated Git worktrees managed by maw
-- Use `maw exec <ws> -- <command>` to run commands in a workspace context
-- Use `maw exec default -- bn ...` for bones commands (always in default workspace)
+- The project root is the trunk — bones, config, and project files live here, and you edit them directly
+- **Never merge or destroy the `default` workspace.** `default` names the trunk (the repo root); other workspaces merge INTO it, not the other way around.
+- Agent workspaces (`.maw/workspaces/<name>/`) are isolated Git worktrees managed by maw
+- Use `maw exec <ws> -- <command>` to run commands in a non-default workspace context
+- Run `bn ...` directly at the repo root for bones commands (no `maw exec` prefix needed — they always target the trunk)
 - Use `maw exec <ws> -- seal ...` for review commands (always in the review's workspace)
-- Never run `bn` or `seal` directly — always go through `maw exec`
 
 ### Bones Quick Reference
 
 | Operation | Command |
 |-----------|---------|
-| Triage (scores) | `maw exec default -- bn triage` |
-| Next bone | `maw exec default -- bn next` |
-| Next N bones | `maw exec default -- bn next N` (e.g., `bn next 4` for dispatch) |
-| Show bone | `maw exec default -- bn show <id>` |
-| Create | `maw exec default -- bn create --title "..." --description "..."` |
-| Start work | `maw exec default -- bn do <id>` |
-| Add comment | `maw exec default -- bn bone comment add <id> "message"` |
-| Close | `maw exec default -- bn done <id>` |
-| Add dependency | `maw exec default -- bn triage dep add <blocker> --blocks <blocked>` |
-| Search | `maw exec default -- bn search <query>` |
+| Triage (scores) | `bn triage` |
+| Next bone | `bn next` |
+| Next N bones | `bn next N` (e.g., `bn next 4` for dispatch) |
+| Show bone | `bn show <id>` |
+| Create | `bn create --title "..." --description "..."` |
+| Start work | `bn do <id>` |
+| Add comment | `bn bone comment add <id> "message"` |
+| Close | `bn done <id>` |
+| Add dependency | `bn triage dep add <blocker> --blocks <blocked>` |
+| Search | `bn search <query>` |
 
 Identity resolved from `$AGENT` env. No flags needed in agent loops.
 
@@ -209,25 +208,29 @@ rite claims release --agent $AGENT --all  # when done
 
 ### Reviews
 
-Use `@<project>-<role>` mentions to request reviews. The @mention triggers the auto-spawn
-hook for the reviewer. Capture the request id and block on the verdict:
+`--reviewers` assigns the approval-gate identity in Seal. It does not spawn a
+reviewer. For security review, create a Rite request anchor and explicitly
+launch the one-review Daybreak session in
+[security-review.md](.agents/edict/security-review.md). Never use an
+`@<project>-security` mention: the ambient hook is retired.
 
 ```bash
 maw exec $WS -- seal reviews request <review-id> --reviewers $PROJECT-security --agent $AGENT
-req=$(rite send --agent $AGENT $PROJECT "Review requested: <review-id> @$PROJECT-security" -L review-request --format json | jq -r .id)
-maw exec default -- bn bone comment add <bone-id> "Review anchor: $req for <review-id>"
-rite wait --agent $AGENT --reply-to "$req" -t 300 --format json
+req=$(rite send --agent $AGENT $PROJECT "Dedicated security re-review requested: <review-id> in $WS" -L review-response --format json | jq -r .id)
+bn bone comment add <bone-id> "Review anchor: $req for <review-id>"
+# Set review_id=<review-id>, ws=$WS, request_anchor=$req, kind=review-response.
+# Follow .agents/edict/security-review.md's Launch contract exactly.
 ```
 
-- Exit 0: confirm the verdict with `maw exec $WS -- seal review <review-id>`, then finish
-  or fix in the same turn.
-- Exit 1: do NOT request the review again. Post one `-L task-blocked` message naming the
-  anchor and stop. The next turn reads review state from seal, not from a new request.
-- Exit 2: the anchor is wrong. Re-read it from history. Do NOT request the review again.
+- Agentbus completion is not approval. Confirm the verdict with
+  `maw exec $WS -- seal review <review-id> --format json` before proceeding.
+- Agentbus unresolved, blocked, unavailable, or timeout: post one anchored
+  `task-blocked` message, release the review claim, and stop. Do not retry by
+  mention or scan another review.
 
-**Reviewers**: post the verdict as a reply to the request that woke you
-(`--reply-to "$RITE_MESSAGE_ID"`, `-L review-done`). A top-level verdict leaves the author
-blocked until timeout.
+**Dedicated reviewers** reply to the supplied request anchor with
+`--reply-to "$request_anchor"` and `-L review-done`. A top-level verdict is not
+an anchored result.
 
 #### What a review covers
 
@@ -318,7 +321,7 @@ satisfies your own wait.
 4. **On exit 1 (no answer), create a local tracking bone** and move on. Record the anchor
    so the next check reads the thread instead of asking again:
    ```bash
-   maw exec default -- bn create --title "[tracking] <summary>" --tag tracking --kind task \
+   bn create --title "[tracking] <summary>" --tag tracking --kind task \
      --description "Asked #<project>: <question>. Anchor: <id>. Check: rite history --thread <id>"
    ```
 
@@ -343,7 +346,7 @@ Do not apply STE to code, identifiers, commands, marketing copy, essays, or voic
 Keep a channel message to one or two lines. Lead with the subject of the label. The label and the bone ID already carry the context, so do not add status blocks, numbered steps, or closing actions.
 
 - `[task-claim] Working on <bone-id>: <title>`
-- `[review-request] Review requested: <review-id> for <bone-id> @<reviewer>`
+- `[review-request] Dedicated security review requested: <review-id> for <bone-id>`
 - `[task-blocked] Blocked on <thing>: <what unblocks it>`
 
 Anchor an answer with `--reply-to` instead of quoting the message you answer. The anchor
@@ -409,7 +412,7 @@ Use `cass search "error or problem"` to find how similar issues were solved in p
 
 - [Handle reviewer feedback (fix/address/defer)](.agents/edict/review-response.md)
 
-- [Reviewer agent loop](.agents/edict/review-loop.md)
+- [Launch one exact Daybreak security review](.agents/edict/security-review.md)
 
 - [Merge a worker workspace (protocol merge + conflict recovery)](.agents/edict/merge-check.md)
 
