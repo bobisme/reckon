@@ -332,13 +332,33 @@ async fn scan_rollout_file(path: &Path, cx: &Cx, sink: &Sink) -> Result<(), Scan
         JsonlScanPlan::ReadFrom { start_offset, .. } => start_offset,
     };
 
-    let mut state = CodexSessionState::default();
-    if start_offset > 0 {
-        let prefix = read_jsonl_prefix(path, start_offset).map_err(ScanError::Io)?;
-        apply_rollout_contents(&prefix, &mut state, None, cx).await?;
-    }
+    let (mut state, contents) = if start_offset == 0 {
+        (
+            CodexSessionState::default(),
+            read_jsonl_from_offset(path, 0).map_err(ScanError::Io)?,
+        )
+    } else {
+        match (
+            read_jsonl_prefix(path, start_offset),
+            read_jsonl_from_offset(path, start_offset),
+        ) {
+            (Ok(prefix), Ok(contents)) => {
+                let mut state = CodexSessionState::default();
+                apply_rollout_contents(&prefix, &mut state, None, cx).await?;
+                (state, contents)
+            }
+            // Codex can rewrite a completed rollout. A cached byte offset can
+            // then split a UTF-8 character, so its apparent append is not a
+            // valid JSONL tail. Re-read safely from the beginning instead of
+            // silently stopping the entire source scan.
+            (Err(error), _) | (_, Err(error)) if error.kind() == io::ErrorKind::InvalidData => (
+                CodexSessionState::default(),
+                read_jsonl_from_offset(path, 0).map_err(ScanError::Io)?,
+            ),
+            (Err(error), _) | (_, Err(error)) => return Err(ScanError::Io(error)),
+        }
+    };
 
-    let contents = read_jsonl_from_offset(path, start_offset).map_err(ScanError::Io)?;
     apply_rollout_contents(&contents, &mut state, Some(sink), cx).await?;
 
     sink.record_source_file(Source::Codex, path, mtime_ns, size_bytes, size_bytes);
@@ -517,10 +537,11 @@ mod tests {
 
     use asupersync::Budget;
     use asupersync::lab::{LabConfig, LabRuntime};
+    use filetime::FileTime;
     use proptest::prelude::*;
 
     use super::*;
-    use crate::run_readers;
+    use crate::{run_readers, run_readers_with_cache};
 
     fn run_on_lab<T, F>(seed: u64, f: F) -> T
     where
@@ -828,6 +849,72 @@ mod tests {
         });
 
         assert!(events.is_empty());
+    }
+
+    #[test]
+    fn rewritten_rollout_with_invalid_cached_tail_is_read_from_start() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cache_dir = tempfile::tempdir().expect("cache dir");
+        let cache_path = cache_dir.path().join("index.sqlite");
+        let session_path = tmp
+            .path()
+            .join("sessions/2026/09/03/rollout-2026-09-03T12-00-00-rewritten.jsonl");
+        fs::create_dir_all(session_path.parent().expect("parent")).expect("create sessions dir");
+
+        let initial = format!("{{\"padding\":\"{}\"}}\n", "x".repeat(512));
+        fs::write(&session_path, &initial).expect("write initial rollout");
+        let initial_time = FileTime::from_unix_time(100, 0);
+        filetime::set_file_times(&session_path, initial_time, initial_time).expect("set initial mtime");
+
+        let root = tmp.path().to_path_buf();
+        let first_cache_path = cache_path.clone();
+        let first_events: Vec<UsageEvent> = run_on_lab(55, move |cx| {
+            Box::pin(async move {
+                run_readers_with_cache(
+                    &cx,
+                    vec![Box::new(CodexReader::with_root(root))],
+                    &first_cache_path,
+                )
+                .await
+            })
+        });
+        assert!(first_events.is_empty());
+
+        // Put the cached offset in the second byte of `é`. This mirrors a
+        // Codex rewrite that invalidates an offset which previously ended at
+        // a JSONL boundary.
+        let json_prefix = "{\"padding\":\"";
+        let padding = "x".repeat(initial.len() - json_prefix.len() - 1);
+        let updated = format!(
+            concat!(
+                "{{\"padding\":\"{}é\"}}\n",
+                "{{\"timestamp\":\"2026-09-03T12:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"rewritten-session\",\"cwd\":\"/tmp\",\"model_provider\":\"openai\"}}}}\n",
+                "{{\"timestamp\":\"2026-09-03T12:00:01.000Z\",\"type\":\"turn_context\",\"payload\":{{\"model\":\"gpt-6-astra\"}}}}\n",
+                "{{\"timestamp\":\"2026-09-03T12:00:02.000Z\",\"type\":\"token_count\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":10,\"cached_input_tokens\":0,\"output_tokens\":2,\"reasoning_output_tokens\":0}}}}}}}}\n"
+            ),
+            padding,
+        );
+        fs::write(&session_path, updated).expect("rewrite rollout");
+        let updated_time = FileTime::from_unix_time(200, 0);
+        filetime::set_file_times(&session_path, updated_time, updated_time).expect("set updated mtime");
+
+        let root = tmp.path().to_path_buf();
+        let second_cache_path = cache_path.clone();
+        let events: Vec<UsageEvent> = run_on_lab(56, move |cx| {
+            Box::pin(async move {
+                run_readers_with_cache(
+                    &cx,
+                    vec![Box::new(CodexReader::with_root(root))],
+                    &second_cache_path,
+                )
+                .await
+            })
+        });
+
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].model.as_str(), "gpt-6-astra");
+        assert_eq!(events[0].tokens.input, 10);
+        assert_eq!(events[0].tokens.output, 2);
     }
 
     /// Build a `token_count` event payload via `TokenCountInfo` so we exercise

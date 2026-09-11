@@ -1,0 +1,8 @@
+# bones event log v1
+# fields: wall_ts_us	agent	itc	parents	type	item_id	data	event_hash
+1789164061461206	reckon-dev	itc:v3:AWLk8kz5M8ySZQAAAAAAQevVvre1WgAAAAEvAQ		item.create	bn-1km	{"description":"Scope: crates/reckon-readers Codex JSONL scan path. A full bounded Sink channel must not stop the scan or leave a rollout untracked. Acceptance: normal cached Codex scan reaches later rollouts and shows gpt-6-astra and gpt-daybreak-blue-latest.","kind":"task","title":"Fix Codex scan backpressure truncation"}	blake3:ixp8tqz5H1wk32n4bloQreNAd9fKxl9qqNNB99mD4pc
+1789164065824415	reckon-dev	itc:v3:AWLk8kz5M8ySZQAAAAAAQevVvre1WgAAAAEvAg		item.move	bn-1km	{"state":"doing"}	blake3:HuUYImiT8exgPB6n3XiuaaBuluDO2mJGRIpb-ocUqmI
+1789164065838831	reckon-dev	itc:v3:AWLk8kz5M8ySZQAAAAAAQevVvre1WgAAAAEvAw		item.assign	bn-1km	{"action":"assign","agent":"reckon-dev"}	blake3:jK10mD4MxX4gR6waT8D0E-gkfaIpG-myPH3jhzBPM4g
+1789164433568671	reckon-dev	itc:v3:AWLk8kz5M8ySZQAAAAAAQevVvre1WgAAAAEvBA		item.comment	bn-1km	{"body":"Review requested: cr-zqdef6. Rite anchor: . Checks: just check; real cache scan shows gpt-6-astra and gpt-daybreak-blue-latest."}	blake3:HQMUAK4br8HQEch0wWjHG4_Fk9KhljiOtGAJZ9Taa_E
+1789164441503942	reckon-dev	itc:v3:AWLk8kz5M8ySZQAAAAAAQevVvre1WgAAAAEvBQ		item.comment	bn-1km	{"body":"Review anchor: 01M2985C269GXCMY3Y6Y6H2MCH for cr-zqdef6."}	blake3:7G1L0EQQ0G68EnuEWMQ_giCDaqsZ1ePOdwmVAgi5kck
+1789164502029552	reckon-dev	itc:v3:AWLk8kz5M8ySZQAAAAAAQevVvre1WgAAAAEvBg		item.move	bn-1km	{"reason":"Completed in workspace bn-1km","state":"done"}	blake3:c30DlO1cxmbO3B4u7rfaKapXn3z9BtAGpbMG66OhBNo
