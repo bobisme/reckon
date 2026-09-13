@@ -52,6 +52,25 @@ impl fmt::Display for ReaderError {
 
 impl std::error::Error for ReaderError {}
 
+#[derive(Debug)]
+pub struct ReaderRunError {
+    errors: Vec<ReaderError>,
+}
+
+impl fmt::Display for ReaderRunError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, error) in self.errors.iter().enumerate() {
+            if index > 0 {
+                f.write_str("; ")?;
+            }
+            error.fmt(f)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for ReaderRunError {}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SinkError {
     Closed,
@@ -81,18 +100,33 @@ pub trait Reader: Send + Sync {
 }
 
 const EVENT_BATCH_SIZE: usize = 5_000;
+const REBUILD_MARKER_PATH: &str = "__reckon_source_rebuild_v4__";
 
 #[derive(Debug, Clone)]
 pub(crate) struct SourceFileState {
     mtime_ns: i64,
     size_bytes: i64,
     last_offset: i64,
+    prefix_hash: Option<Vec<u8>>,
+    change_ns: i64,
+}
+
+pub(crate) struct SourceFileIdentity {
+    pub(crate) prefix_hash: Vec<u8>,
+    pub(crate) change_ns: i64,
+}
+
+#[derive(Default)]
+struct SourceRebuild {
+    events: Vec<UsageEvent>,
+    source_files: HashMap<String, SourceFileState>,
 }
 
 struct SinkCache {
     conn: Connection,
     events: Vec<UsageEvent>,
     source_files: HashMap<(Source, String), SourceFileState>,
+    source_rebuilds: HashMap<Source, SourceRebuild>,
 }
 
 #[derive(Clone)]
@@ -121,8 +155,13 @@ impl Sink {
     }
 
     #[must_use]
+    /// # Panics
+    ///
+    /// Panics if the cache cannot open or its scan transaction cannot start.
     pub fn new_cached(tx: mpsc::Sender<UsageEvent>, cache_path: &Path) -> Self {
         let conn = open_cache(cache_path);
+        conn.execute_batch("BEGIN IMMEDIATE")
+            .expect("failed to begin cache scan transaction");
         let source_files = load_source_files(&conn);
         Self {
             inner: Arc::new(Mutex::new(Some(tx))),
@@ -130,6 +169,7 @@ impl Sink {
                 conn,
                 events: Vec::new(),
                 source_files,
+                source_rebuilds: HashMap::new(),
             }))),
         }
     }
@@ -149,10 +189,18 @@ impl Sink {
 
         if let Some(cache) = self.cache.as_ref() {
             let mut guard = cache.lock().expect("sink cache mutex poisoned");
+            if let Some(rebuild) = guard.source_rebuilds.get_mut(&event.source) {
+                rebuild.events.push(event);
+                return if cx.is_cancel_requested() {
+                    Err(SinkError::Cancelled)
+                } else {
+                    Ok(())
+                };
+            }
             guard.events.push(event.clone());
             if guard.events.len() >= EVENT_BATCH_SIZE {
                 let state = &mut *guard;
-                persist_events(&mut state.conn, &mut state.events);
+                persist_events(&state.conn, &mut state.events);
             }
             drop(guard);
         }
@@ -176,16 +224,42 @@ impl Sink {
         size_bytes: i64,
         last_offset: i64,
     ) {
+        self.record_source_file_with_hash(source, path, mtime_ns, size_bytes, last_offset, None);
+    }
+
+    /// Record a source cursor and the digest of the bytes it covers.
+    pub(crate) fn record_source_file_with_hash(
+        &self,
+        source: Source,
+        path: &Path,
+        mtime_ns: i64,
+        size_bytes: i64,
+        last_offset: i64,
+        identity: Option<SourceFileIdentity>,
+    ) {
         if let Some(cache) = self.cache.as_ref() {
             let mut state = cache.lock().expect("sink cache mutex poisoned");
-            state.source_files.insert(
-                (source, path.to_string_lossy().to_string()),
-                SourceFileState {
-                    mtime_ns,
-                    size_bytes,
-                    last_offset,
-                },
-            );
+            let path = path.to_string_lossy().to_string();
+            let key = (source, path.clone());
+            let previous = state.source_files.get(&key);
+            let file_state = SourceFileState {
+                mtime_ns,
+                size_bytes,
+                last_offset,
+                prefix_hash: identity
+                    .as_ref()
+                    .map(|value| value.prefix_hash.clone())
+                    .or_else(|| previous.and_then(|row| row.prefix_hash.clone())),
+                change_ns: identity.map_or_else(
+                    || previous.map_or(0, |row| row.change_ns),
+                    |value| value.change_ns,
+                ),
+            };
+            if let Some(rebuild) = state.source_rebuilds.get_mut(&source) {
+                rebuild.source_files.insert(path, file_state);
+            } else {
+                state.source_files.insert(key, file_state);
+            }
         }
     }
 
@@ -195,23 +269,144 @@ impl Sink {
     pub(crate) fn source_file_state(&self, source: Source, path: &Path) -> Option<SourceFileState> {
         let cache = self.cache.as_ref()?;
         let state = cache.lock().expect("sink cache mutex poisoned");
+        if state.source_rebuilds.contains_key(&source) {
+            return None;
+        }
         state
             .source_files
             .get(&(source, path.to_string_lossy().to_string()))
             .cloned()
     }
 
+    /// Return true when a cache migration left a source rebuild marker.
+    pub(crate) fn source_rebuild_required(&self, source: Source) -> bool {
+        let Some(cache) = self.cache.as_ref() else {
+            return false;
+        };
+        let state = cache.lock().expect("sink cache mutex poisoned");
+        state
+            .source_files
+            .contains_key(&(source, REBUILD_MARKER_PATH.to_string()))
+    }
+
+    /// Return true when the persistent cache contains events for one source.
+    pub(crate) fn source_has_cached_events(&self, source: Source) -> bool {
+        let Some(cache) = self.cache.as_ref() else {
+            return false;
+        };
+        let state = cache.lock().expect("sink cache mutex poisoned");
+        state
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM events WHERE source = ?1)",
+                params![source.to_string()],
+                |row| row.get(0),
+            )
+            .expect("query cached source events")
+    }
+
+    /// Stage one source's replacement rows until its scan succeeds.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the cache mutex is poisoned or a rebuild is already active.
+    pub(crate) fn begin_source_rebuild(&self, source: Source) {
+        let Some(cache) = self.cache.as_ref() else {
+            return;
+        };
+        let mut state = cache.lock().expect("sink cache mutex poisoned");
+        assert!(
+            state
+                .source_rebuilds
+                .insert(source, SourceRebuild::default())
+                .is_none(),
+            "source rebuild already active"
+        );
+        drop(state);
+    }
+
+    /// Commit a staged source replacement atomically, or discard it on failure.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the cache mutex is poisoned, no rebuild is active, or `SQLite` fails.
+    pub(crate) fn finish_source_rebuild(&self, source: Source, success: bool) {
+        let Some(cache) = self.cache.as_ref() else {
+            return;
+        };
+        let mut state = cache.lock().expect("sink cache mutex poisoned");
+        let rebuild = state
+            .source_rebuilds
+            .remove(&source)
+            .expect("source rebuild not active");
+        if !success {
+            return;
+        }
+        state
+            .conn
+            .execute(
+                "DELETE FROM events WHERE source = ?1",
+                params![source.to_string()],
+            )
+            .expect("failed to delete replaced events");
+        state
+            .conn
+            .execute(
+                "DELETE FROM source_files WHERE source = ?1",
+                params![source.to_string()],
+            )
+            .expect("failed to delete replaced source files");
+        for event in &rebuild.events {
+            insert_event(&state.conn, event);
+        }
+        for (path, file_state) in &rebuild.source_files {
+            insert_source_file(&state.conn, source, path, file_state);
+        }
+        state
+            .source_files
+            .retain(|(cached_source, _), _| *cached_source != source);
+        state.source_files.extend(
+            rebuild
+                .source_files
+                .into_iter()
+                .map(|(path, file_state)| ((source, path), file_state)),
+        );
+        drop(state);
+    }
+
     /// # Panics
     ///
     /// Panics if the internal mutexes are poisoned.
     pub fn close(&self) {
+        self.close_with_success(true);
+    }
+
+    /// Close the event channel and commit or roll back the cached scan.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the internal mutexes are poisoned or `SQLite` rejects completion.
+    fn close_with_success(&self, success: bool) {
         let _ = self.inner.lock().expect("sink mutex poisoned").take();
 
         if let Some(cache) = self.cache.as_ref() {
             let mut guard = cache.lock().expect("sink cache mutex poisoned");
-            let state = &mut *guard;
-            persist_events(&mut state.conn, &mut state.events);
-            persist_source_files(&mut state.conn, &state.source_files);
+            if success {
+                let state = &mut *guard;
+                persist_events(&state.conn, &mut state.events);
+                persist_source_files(&state.conn, &state.source_files);
+                state
+                    .conn
+                    .execute_batch("COMMIT")
+                    .expect("failed to commit cache scan transaction");
+            } else {
+                guard.events.clear();
+                guard.source_rebuilds.clear();
+                guard
+                    .conn
+                    .execute_batch("ROLLBACK")
+                    .expect("failed to roll back cache scan transaction");
+            }
             drop(guard);
         }
     }
@@ -267,20 +462,6 @@ pub(crate) fn plan_jsonl_scan(
     }
 }
 
-pub(crate) fn read_jsonl_prefix(path: &Path, end_offset: i64) -> io::Result<String> {
-    #[cfg(test)]
-    bump_jsonl_open_count();
-
-    let file = File::open(path)?;
-    let mut bytes = Vec::new();
-    file.take(
-        u64::try_from(end_offset)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "negative JSONL offset"))?,
-    )
-    .read_to_end(&mut bytes)?;
-    String::from_utf8(bytes).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
-}
-
 /// Parse an ISO 8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SS[.fff]Z`) into epoch
 /// seconds. Fractional seconds and timezone suffix are ignored — callers that
 /// need sub-second resolution must do their own parsing.
@@ -334,47 +515,46 @@ pub(crate) fn read_jsonl_from_offset(path: &Path, start_offset: i64) -> io::Resu
     Ok(contents)
 }
 
-fn persist_events(conn: &mut Connection, events: &mut Vec<UsageEvent>) {
-    let stmt = "INSERT OR REPLACE INTO events \
-        (source, dedup_key, month, timestamp_secs, model, provider, project, input, output, cache_read, cache_write, reasoning, known_cost_usd, byok_usage_inference) \
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)";
-
+fn persist_events(conn: &Connection, events: &mut Vec<UsageEvent>) {
     for chunk in events.chunks(EVENT_BATCH_SIZE) {
-        let tx = conn
-            .transaction()
-            .expect("failed to begin cache events transaction");
         for event in chunk {
-            tx.execute(
-                stmt,
-                params![
-                    event.source.to_string(),
-                    event.dedup_key.as_str(),
-                    event.month.to_string(),
-                    event.timestamp_secs,
-                    event.model.as_str(),
-                    event.provider.as_str(),
-                    event.project.as_deref(),
-                    event.tokens.input,
-                    event.tokens.output,
-                    event.tokens.cache_read,
-                    event.tokens.cache_write,
-                    event.tokens.reasoning,
-                    event.known_cost_usd,
-                    event.byok_usage_inference,
-                ],
-            )
-            .expect("failed to persist usage event");
+            insert_event(conn, event);
         }
-        tx.commit()
-            .expect("failed to commit cache events transaction");
     }
 
     events.clear();
 }
 
+fn insert_event(conn: &Connection, event: &UsageEvent) {
+    conn.execute(
+        "INSERT OR REPLACE INTO events \
+         (source, dedup_key, month, timestamp_secs, model, provider, project, input, output, cache_read, cache_write, reasoning, known_cost_usd, byok_usage_inference) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        params![
+            event.source.to_string(),
+            event.dedup_key.as_str(),
+            event.month.to_string(),
+            event.timestamp_secs,
+            event.model.as_str(),
+            event.provider.as_str(),
+            event.project.as_deref(),
+            event.tokens.input,
+            event.tokens.output,
+            event.tokens.cache_read,
+            event.tokens.cache_write,
+            event.tokens.reasoning,
+            event.known_cost_usd,
+            event.byok_usage_inference,
+        ],
+    )
+    .expect("failed to persist usage event");
+}
+
 fn load_source_files(conn: &Connection) -> HashMap<(Source, String), SourceFileState> {
     let mut stmt = conn
-        .prepare("SELECT source, path, mtime_ns, size_bytes, last_offset FROM source_files")
+        .prepare(
+            "SELECT source, path, mtime_ns, size_bytes, last_offset, prefix_hash, change_ns FROM source_files",
+        )
         .expect("prepare source-files query");
     let rows = stmt
         .query_map([], |row| {
@@ -392,12 +572,16 @@ fn load_source_files(conn: &Connection) -> HashMap<(Source, String), SourceFileS
             let mtime_ns: i64 = row.get(2)?;
             let size_bytes: i64 = row.get(3)?;
             let last_offset: i64 = row.get(4)?;
+            let prefix_hash: Option<Vec<u8>> = row.get(5)?;
+            let change_ns: i64 = row.get(6)?;
             Ok(Some((
                 (source, path),
                 SourceFileState {
                     mtime_ns,
                     size_bytes,
                     last_offset,
+                    prefix_hash,
+                    change_ns,
                 },
             )))
         })
@@ -480,43 +664,49 @@ fn load_events(conn: &Connection) -> Vec<UsageEvent> {
 }
 
 fn persist_source_files(
-    conn: &mut Connection,
+    conn: &Connection,
     source_files: &HashMap<(Source, String), SourceFileState>,
 ) {
     if source_files.is_empty() {
         return;
     }
 
-    let tx = conn
-        .transaction()
-        .expect("failed to begin cache source-files transaction");
     for ((source, path), state) in source_files {
-        tx.execute(
-            "INSERT INTO source_files (source, path, mtime_ns, size_bytes, last_offset)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(source, path) DO UPDATE
-             SET mtime_ns = excluded.mtime_ns,
-                 size_bytes = excluded.size_bytes,
-                 last_offset = excluded.last_offset",
-            params![
-                source.to_string(),
-                path,
-                state.mtime_ns,
-                state.size_bytes,
-                state.last_offset,
-            ],
-        )
-        .expect("failed to persist source file state");
+        insert_source_file(conn, *source, path, state);
     }
-    tx.commit()
-        .expect("failed to commit cache source-files transaction");
+}
+
+fn insert_source_file(conn: &Connection, source: Source, path: &str, state: &SourceFileState) {
+    conn.execute(
+        "INSERT INTO source_files
+         (source, path, mtime_ns, size_bytes, last_offset, prefix_hash, change_ns)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(source, path) DO UPDATE
+         SET mtime_ns = excluded.mtime_ns,
+             size_bytes = excluded.size_bytes,
+             last_offset = excluded.last_offset,
+             prefix_hash = excluded.prefix_hash,
+             change_ns = excluded.change_ns",
+        params![
+            source.to_string(),
+            path,
+            state.mtime_ns,
+            state.size_bytes,
+            state.last_offset,
+            state.prefix_hash,
+            state.change_ns,
+        ],
+    )
+    .expect("failed to persist source file state");
 }
 
 pub async fn run_readers(cx: &Cx, readers: Vec<Box<dyn Reader>>) -> Vec<UsageEvent> {
     let (tx, mut rx) = mpsc::channel(Sink::CAPACITY);
     let sink = Sink::new(tx);
 
-    run_readers_inner(cx, readers, sink, &mut rx).await
+    run_readers_inner(cx, readers, sink, &mut rx)
+        .await
+        .unwrap_or_default()
 }
 
 pub async fn run_readers_with_cache(
@@ -524,10 +714,25 @@ pub async fn run_readers_with_cache(
     readers: Vec<Box<dyn Reader>>,
     cache_path: &Path,
 ) -> Vec<UsageEvent> {
+    try_run_readers_with_cache(cx, readers, cache_path)
+        .await
+        .unwrap_or_default()
+}
+
+/// Run readers with persistent caching and fail without returning partial rows.
+///
+/// # Errors
+///
+/// Returns all reader failures after the cache transaction rolls back.
+pub async fn try_run_readers_with_cache(
+    cx: &Cx,
+    readers: Vec<Box<dyn Reader>>,
+    cache_path: &Path,
+) -> Result<Vec<UsageEvent>, ReaderRunError> {
     let (tx, mut rx) = mpsc::channel(Sink::CAPACITY);
     let sink = Sink::new_cached(tx, cache_path);
 
-    let fresh = run_readers_inner(cx, readers, sink, &mut rx).await;
+    let fresh = run_readers_inner(cx, readers, sink, &mut rx).await?;
 
     // Replay persisted events from prior runs so totals don't decay to deltas.
     // Fresh events from this scan win on (source, dedup_key) collision (they
@@ -544,7 +749,7 @@ pub async fn run_readers_with_cache(
     for event in fresh {
         merged.insert((event.source, event.dedup_key.clone()), event);
     }
-    merged.into_values().collect()
+    Ok(merged.into_values().collect())
 }
 
 async fn run_readers_inner(
@@ -552,17 +757,33 @@ async fn run_readers_inner(
     readers: Vec<Box<dyn Reader>>,
     sink: Sink,
     rx: &mut mpsc::Receiver<UsageEvent>,
-) -> Vec<UsageEvent> {
+) -> Result<Vec<UsageEvent>, ReaderRunError> {
     let mut scans = FuturesUnordered::new();
     for reader in readers {
         let cx = cx.clone();
         let sink = sink.clone();
-        scans.push(async move { reader.scan(&cx, &sink).await });
+        let source = reader.source();
+        scans.push(async move { (source, reader.scan(&cx, &sink).await) });
     }
 
     let readers_done = async {
-        while scans.next().await.is_some() {}
-        sink.close();
+        let mut errors = Vec::new();
+        while let Some((source, outcome)) = scans.next().await {
+            match outcome {
+                Outcome::Ok(()) => {}
+                Outcome::Err(error) => {
+                    errors.push(ReaderError::new(format!("{source}: {error}")));
+                }
+                Outcome::Cancelled(reason) => {
+                    errors.push(ReaderError::new(format!("{source}: cancelled: {reason:?}")));
+                }
+                Outcome::Panicked(_) => {
+                    errors.push(ReaderError::new(format!("{source}: reader panicked")));
+                }
+            }
+        }
+        sink.close_with_success(errors.is_empty());
+        errors
     };
 
     let drain = async {
@@ -577,8 +798,12 @@ async fn run_readers_inner(
         events
     };
 
-    let ((), events) = future::join(readers_done, drain).await;
-    events
+    let (errors, events) = future::join(readers_done, drain).await;
+    if errors.is_empty() {
+        Ok(events)
+    } else {
+        Err(ReaderRunError { errors })
+    }
 }
 
 // Thread-local, not a process-global atomic: each test runs its readers on its
@@ -872,6 +1097,128 @@ mod tests {
         assert_eq!(event_count, 1);
         assert_eq!(persisted_events, 1);
         assert_eq!(persisted_source_files, 0);
+    }
+
+    #[test]
+    fn failed_source_rebuild_keeps_prior_rows() {
+        let cache_dir = TempDir::new().expect("temp cache dir");
+        let cache_path = cache_dir.path().join("index.sqlite");
+        let (_runtime, (models, cursor_count)) = run_on_lab(31, {
+            let cache_path = cache_path.clone();
+            move |cx| {
+                Box::pin(async move {
+                    let (tx, _rx) = mpsc::channel(Sink::CAPACITY);
+                    let sink = Sink::new_cached(tx, &cache_path);
+                    sink.send(&cx, event(Source::Codex, 1))
+                        .await
+                        .expect("send prior event");
+                    sink.record_source_file(Source::Codex, Path::new("/tmp/prior"), 1, 1, 1);
+                    sink.close();
+
+                    let (tx, _rx) = mpsc::channel(Sink::CAPACITY);
+                    let sink = Sink::new_cached(tx, &cache_path);
+                    sink.begin_source_rebuild(Source::Codex);
+                    sink.send(&cx, event(Source::Codex, 2))
+                        .await
+                        .expect("stage replacement event");
+                    sink.record_source_file(Source::Codex, Path::new("/tmp/replacement"), 2, 2, 2);
+                    sink.finish_source_rebuild(Source::Codex, false);
+                    sink.close();
+
+                    let conn = open_cache(&cache_path);
+                    let models = load_events(&conn)
+                        .into_iter()
+                        .map(|event| event.model.as_str().to_string())
+                        .collect::<Vec<_>>();
+                    let cursor_count: i64 = conn
+                        .query_row(
+                            "SELECT COUNT(*) FROM source_files WHERE path = '/tmp/prior'",
+                            [],
+                            |row| row.get(0),
+                        )
+                        .expect("count prior cursor");
+                    (models, cursor_count)
+                })
+            }
+        });
+
+        assert_eq!(models, vec!["model-codex-1"]);
+        assert_eq!(cursor_count, 1);
+    }
+
+    #[test]
+    fn concurrent_cached_scans_serialize_before_loading_cursors() {
+        let cache_dir = TempDir::new().expect("temp cache dir");
+        let cache_path = cache_dir.path().join("index.sqlite");
+        let (tx, _rx) = mpsc::channel(Sink::CAPACITY);
+        let first = Sink::new_cached(tx, &cache_path);
+
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (acquired_tx, acquired_rx) = std::sync::mpsc::channel();
+        let second_path = cache_path.clone();
+        let handle = std::thread::spawn(move || {
+            started_tx.send(()).expect("signal second start");
+            let (tx, _rx) = mpsc::channel(Sink::CAPACITY);
+            let second = Sink::new_cached(tx, &second_path);
+            acquired_tx.send(()).expect("signal second acquisition");
+            second.close();
+        });
+
+        started_rx.recv().expect("second scan started");
+        assert!(
+            acquired_rx
+                .recv_timeout(std::time::Duration::from_millis(100))
+                .is_err(),
+            "second scan acquired the cache before the first committed"
+        );
+        first.close();
+        acquired_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("second scan acquired cache after first commit");
+        handle.join().expect("second scan thread");
+    }
+
+    #[test]
+    fn failed_reader_returns_no_partial_fresh_events() {
+        #[derive(Debug)]
+        struct EmitThenFail;
+
+        #[async_trait]
+        impl Reader for EmitThenFail {
+            fn source(&self) -> Source {
+                Source::Codex
+            }
+
+            async fn scan(&self, cx: &Cx, sink: &Sink) -> Outcome<(), ReaderError> {
+                sink.send(cx, event(Source::Codex, 1))
+                    .await
+                    .expect("emit partial event");
+                Outcome::Err(ReaderError::new("injected reader failure"))
+            }
+
+            fn cache_strategy(&self) -> CacheStrategy {
+                CacheStrategy::JsonlTail
+            }
+        }
+
+        let cache_dir = TempDir::new().expect("temp cache dir");
+        let cache_path = cache_dir.path().join("index.sqlite");
+        let (_runtime, result): (_, Result<Vec<UsageEvent>, ReaderRunError>) = run_on_lab(32, {
+            let cache_path = cache_path.clone();
+            move |cx| {
+                Box::pin(async move {
+                    try_run_readers_with_cache(&cx, vec![Box::new(EmitThenFail)], &cache_path).await
+                })
+            }
+        });
+
+        let error = result.expect_err("reader failure must reach the caller");
+        assert!(error.to_string().contains("injected reader failure"));
+        let conn = open_cache(&cache_path);
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))
+            .expect("count rolled-back events");
+        assert_eq!(count, 0);
     }
 
     #[test]

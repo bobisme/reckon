@@ -501,9 +501,10 @@ mod tests {
     use std::collections::BTreeSet;
     use std::sync::{Arc, Mutex};
 
-    use crate::{reset_jsonl_open_count, run_readers, run_readers_with_cache};
+    use crate::{reset_jsonl_open_count, run_readers, try_run_readers_with_cache};
     use asupersync::Budget;
     use asupersync::lab::{LabConfig, LabRuntime};
+    use reckon_core::open_cache;
 
     fn set_mtime(path: &Path, secs: i64) {
         let time = FileTime::from_unix_time(secs, 0);
@@ -899,6 +900,7 @@ mod tests {
             .join("sample.jsonl");
         fs::create_dir_all(session_path.parent().expect("parent")).expect("create dirs");
         fs::copy(fixture_dir.join("sample.jsonl"), &session_path).expect("copy fixture");
+        set_mtime(&session_path, 1000);
 
         let db_path = sessions_dir.join("session-index.sqlite");
         create_session_db(
@@ -922,13 +924,26 @@ mod tests {
             move |cx| {
                 Box::pin(async move {
                     let reader = PiReader::with_root(root);
-                    run_readers_with_cache(&cx, vec![Box::new(reader)], &cache_path)
+                    try_run_readers_with_cache(&cx, vec![Box::new(reader)], &cache_path)
                         .await
+                        .expect("first cached Pi scan")
                         .len()
                 })
             }
         });
         assert_eq!(first_count, 3);
+
+        let conn = open_cache(&cache_path);
+        let cached_cursor: (i64, i64, i64) = conn
+            .query_row(
+                "SELECT mtime_ns, size_bytes, last_offset FROM source_files WHERE source = 'pi'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("load cached Pi cursor");
+        assert_eq!(cached_cursor.0, 1_000_000_000_000);
+        assert_eq!(cached_cursor.1, cached_cursor.2);
+        drop(conn);
 
         fs::remove_file(&session_path).expect("remove session file after caching");
         reset_jsonl_open_count();
@@ -938,8 +953,9 @@ mod tests {
             move |cx| {
                 Box::pin(async move {
                     let reader = PiReader::with_root(root);
-                    run_readers_with_cache(&cx, vec![Box::new(reader)], &cache_path)
+                    try_run_readers_with_cache(&cx, vec![Box::new(reader)], &cache_path)
                         .await
+                        .expect("warm cached Pi scan")
                         .len()
                 })
             }
@@ -970,9 +986,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let pi_root = tmp.path().join(".pi");
         let sessions_dir = pi_root.join("agent").join("sessions");
-        let session_path = sessions_dir
-            .join("--home-bob-src-real")
-            .join("real.jsonl");
+        let session_path = sessions_dir.join("--home-bob-src-real").join("real.jsonl");
         fs::create_dir_all(session_path.parent().expect("parent")).expect("create dirs");
         // NOTE: the real Pi `usage.cost` field is an **object** (per-stream
         // breakdown), not a scalar. Include it here so we catch regressions

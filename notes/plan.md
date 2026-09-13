@@ -163,12 +163,21 @@ the OpenRouter slug:
 - Cumulative model. Per-session state machine:
   - On `payload.type == "session_meta"` → reset running totals.
   - On `payload.type == "turn_context"` → switch active `model`.
-  - On `payload.type == "token_count"` → delta = current − previous; emit
-    one `UsageEvent` for the delta; update previous. Clamp negatives to 0
-    (model changes can reset counters).
+  - On `payload.type == "token_count"` → prefer `last_token_usage` when
+    the cumulative total advances. Fall back to current − previous for old
+    logs. Clamp negatives to 0 (model changes can reset counters).
+  - Forked sessions can replay parent history. Suppress only history rewritten
+    to the exact fork instant, or a bounded burst identified by a leading
+    `compacted` or `world_state` record from the same stable file snapshot.
+    Token counts alone are not identity.
 - Tokens: `input_tokens`, `cached_input_tokens` (→ `cache_read`),
   `output_tokens`, `reasoning_output_tokens` (→ `reasoning`).
-- `dedup_key = "{session_id}:{turn_index}"`.
+- `dedup_key` combines the rollout identity and token-event ordinal. Proven
+  fork copies are suppressed before event creation.
+- Cached tails store a SHA-256 digest of their complete prefix. A changed
+  prefix triggers an atomic source rebuild. One cross-process SQLite scan
+  transaction prevents stale writers, and any reader failure rolls it back
+  and fails the CLI. Cursors advance only through newline-terminated records.
 - Sessions whose first `token_count` is missing entirely → skipped (pre
   2025-09-06 builds).
 

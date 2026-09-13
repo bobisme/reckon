@@ -7,12 +7,13 @@ use std::env;
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use asupersync::Cx;
 use clap::{Parser, Subcommand, ValueEnum};
 use reckon_core::{
-    is_pricing_cache_stale, load_pricing_fallback, load_pricing_from_cache, resolve_tz, ModelSlug,
-    Source, YearMonth,
+    ModelSlug, Source, YearMonth, is_pricing_cache_stale, load_pricing_fallback,
+    load_pricing_from_cache, resolve_tz,
 };
 use reckon_readers::claude::ClaudeReader;
 use reckon_readers::codex::CodexReader;
@@ -20,7 +21,7 @@ use reckon_readers::gemini::GeminiReader;
 use reckon_readers::opencode::OpenCodeReader;
 use reckon_readers::openrouter::{self, OpenRouterReader};
 use reckon_readers::pi::PiReader;
-use reckon_readers::{run_readers_with_cache, Reader};
+use reckon_readers::{Reader, try_run_readers_with_cache};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum ColorMode {
@@ -212,8 +213,7 @@ fn source_is_available(source: Source) -> bool {
     let home = home_dir();
     match source {
         Source::Claude => {
-            let path = env::var("CLAUDE_HOME")
-                .map_or_else(|_| home.join(".claude"), PathBuf::from);
+            let path = env::var("CLAUDE_HOME").map_or_else(|_| home.join(".claude"), PathBuf::from);
             path.exists()
         }
         Source::Codex => {
@@ -232,9 +232,7 @@ fn source_is_available(source: Source) -> bool {
             let path = home.join(".local/share/opencode/opencode.db");
             path.exists()
         }
-        Source::OpenRouter => {
-            openrouter::resolve_key().is_some()
-        }
+        Source::OpenRouter => openrouter::resolve_key().is_some(),
     }
 }
 
@@ -252,11 +250,7 @@ fn parse_source(name: &str) -> Result<Source, String> {
 
 fn format_source_error(unknown: &str) -> String {
     let valid = ["claude", "codex", "gemini", "opencode", "openrouter", "pi"];
-    format!(
-        "unknown source: {} (valid: {})",
-        unknown,
-        valid.join(", ")
-    )
+    format!("unknown source: {} (valid: {})", unknown, valid.join(", "))
 }
 
 fn format_unknown_model_warning(models: &HashSet<ModelSlug>) -> String {
@@ -372,6 +366,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let runtime = asupersync::runtime::RuntimeBuilder::new().build()?;
     let handle = runtime.handle();
+    let scan_error = Arc::new(Mutex::new(None));
+    let task_scan_error = Arc::clone(&scan_error);
     let join = handle.spawn(async move {
         let cx = Cx::current().expect("no async context");
 
@@ -413,7 +409,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
-        let mut events = run_readers_with_cache(&cx, readers, &cache_path()).await;
+        let mut events = match try_run_readers_with_cache(&cx, readers, &cache_path()).await {
+            Ok(events) => events,
+            Err(error) => {
+                *task_scan_error.lock().expect("scan error mutex poisoned") =
+                    Some(error.to_string());
+                return;
+            }
+        };
 
         rebucket_events(&mut events, &tz);
 
@@ -455,7 +458,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if args.json {
             render::print_json(&events, &pricing, balance.as_ref(), &by);
         } else {
-            render::print_table(&aggregated, &costs, balance.as_ref(), use_color, &by, args.all_columns);
+            render::print_table(
+                &aggregated,
+                &costs,
+                balance.as_ref(),
+                use_color,
+                &by,
+                args.all_columns,
+            );
         }
 
         if !unknown_models.is_empty() {
@@ -466,6 +476,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     runtime.block_on(join);
+    let scan_error = scan_error.lock().expect("scan error mutex poisoned").take();
+    if let Some(error) = scan_error {
+        return Err(Box::new(io::Error::other(format!(
+            "usage scan failed: {error}"
+        ))));
+    }
     Ok(())
 }
 
@@ -589,13 +605,9 @@ mod tests {
 
     #[test]
     fn month_filter_single_month() {
-        let f = resolve_month_filter(
-            Some(YearMonth::new(2026, 5)),
-            None,
-            None,
-        )
-        .unwrap()
-        .unwrap();
+        let f = resolve_month_filter(Some(YearMonth::new(2026, 5)), None, None)
+            .unwrap()
+            .unwrap();
         assert!(f.matches(YearMonth::new(2026, 5)));
         assert!(!f.matches(YearMonth::new(2026, 4)));
         assert!(!f.matches(YearMonth::new(2026, 6)));
@@ -619,13 +631,9 @@ mod tests {
 
     #[test]
     fn month_filter_since_only() {
-        let f = resolve_month_filter(
-            None,
-            Some(YearMonth::new(2026, 3)),
-            None,
-        )
-        .unwrap()
-        .unwrap();
+        let f = resolve_month_filter(None, Some(YearMonth::new(2026, 3)), None)
+            .unwrap()
+            .unwrap();
         assert!(!f.matches(YearMonth::new(2026, 2)));
         assert!(f.matches(YearMonth::new(2026, 3)));
         assert!(f.matches(YearMonth::new(2030, 12)));
@@ -633,13 +641,9 @@ mod tests {
 
     #[test]
     fn month_filter_until_only() {
-        let f = resolve_month_filter(
-            None,
-            None,
-            Some(YearMonth::new(2026, 6)),
-        )
-        .unwrap()
-        .unwrap();
+        let f = resolve_month_filter(None, None, Some(YearMonth::new(2026, 6)))
+            .unwrap()
+            .unwrap();
         assert!(f.matches(YearMonth::new(2020, 1)));
         assert!(f.matches(YearMonth::new(2026, 6)));
         assert!(!f.matches(YearMonth::new(2026, 7)));
