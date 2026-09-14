@@ -8,6 +8,7 @@ workspace = true
 
 [dependencies]
 serde_json = "1"
-# https-rustls-probe adds OS-native roots so vendor-pricing works behind
-# TLS-intercepting proxies (e.g. Netskope). See bn-ud1.
-minreq = { version = "2", features = ["https", "https-rustls-probe"] }
+# Minreq 3 selects one verifier. Enable only the platform verifier so pricing
+# refreshes work behind TLS-intercepting proxies such as Netskope.
+minreq = { version = "3", features = ["https-rustls-probe"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }

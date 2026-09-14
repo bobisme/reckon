@@ -569,6 +569,7 @@ pub fn fetch_balance() -> Result<Option<OpenRouterSummary>, Box<dyn std::error::
 
     let url = "https://openrouter.ai/api/v1/credits";
 
+    install_default_crypto_provider();
     let response = minreq::get(url)
         .with_header("Authorization", format!("Bearer {key}"))
         .send()?;
@@ -595,6 +596,10 @@ pub fn fetch_balance() -> Result<Option<OpenRouterSummary>, Box<dyn std::error::
         total_usage: parsed.data.total_usage,
         fetched_at: ts_str,
     }))
+}
+
+fn install_default_crypto_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 #[cfg(test)]

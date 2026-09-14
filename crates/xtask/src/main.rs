@@ -26,6 +26,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn vendor_pricing() -> Result<(), Box<dyn std::error::Error>> {
     eprintln!("Fetching pricing from {LITELLM_PRICING_URL}");
+    install_default_crypto_provider();
     let response = minreq::get(LITELLM_PRICING_URL).send()?;
 
     if response.status_code < 200 || response.status_code >= 300 {
@@ -62,4 +63,8 @@ fn vendor_pricing() -> Result<(), Box<dyn std::error::Error>> {
 
     eprintln!("Done!");
     Ok(())
+}
+
+fn install_default_crypto_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }

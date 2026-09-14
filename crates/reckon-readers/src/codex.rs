@@ -1581,7 +1581,7 @@ mod tests {
 
         assert!(result.is_err(), "missing inventory must fail the scan");
         let conn = reckon_core::open_cache(&cache_path);
-        let (dedup_key, input): (String, u64) = conn
+        let (dedup_key, input): (String, i64) = conn
             .query_row(
                 "SELECT dedup_key, input FROM events WHERE source = 'codex'",
                 [],

@@ -148,7 +148,7 @@ pub fn format_table(
     // Modern style uses box-drawing glyphs (┌─┐│└─┘├┤┬┴┼) for a cleaner look.
     table.with(Style::modern());
     for col in token_col_start..total_cols {
-        table.modify(Columns::single(col), Alignment::right());
+        table.modify(Columns::one(col), Alignment::right());
     }
 
     let rendered = table.to_string();

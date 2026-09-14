@@ -7,19 +7,19 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-asupersync = { version = "0.2", features = ["proc-macros", "tls-native-roots", "tls-webpki-roots"] }
+asupersync = { version = "0.5", default-features = false, features = ["proc-macros", "tls-native-roots", "tls-webpki-roots"] }
 async-trait = "0.1"
 futures = "0.3"
-# https-rustls-probe adds OS-native roots (rustls-native-certs) on top of the
-# bundled webpki roots, so HTTPS works behind TLS-intercepting proxies (e.g.
-# Netskope) whose CA lives only in the system trust store. See bn-ud1.
-minreq = { version = "2", features = ["https", "https-rustls-probe"] }
+# Minreq 3 selects one verifier. Enable only the platform verifier so HTTPS
+# works behind TLS-intercepting proxies whose CA is in the system store.
+minreq = { version = "3", features = ["https-rustls-probe"] }
 reckon-core = { path = "../reckon-core" }
 regex = "1"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.40", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 toml = { version = "1", features = ["parse"] }
 
 [dev-dependencies]

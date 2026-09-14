@@ -538,16 +538,20 @@ fn insert_event(conn: &Connection, event: &UsageEvent) {
             event.model.as_str(),
             event.provider.as_str(),
             event.project.as_deref(),
-            event.tokens.input,
-            event.tokens.output,
-            event.tokens.cache_read,
-            event.tokens.cache_write,
-            event.tokens.reasoning,
+            sqlite_token_count(event.tokens.input),
+            sqlite_token_count(event.tokens.output),
+            sqlite_token_count(event.tokens.cache_read),
+            sqlite_token_count(event.tokens.cache_write),
+            sqlite_token_count(event.tokens.reasoning),
             event.known_cost_usd,
             event.byok_usage_inference,
         ],
     )
     .expect("failed to persist usage event");
+}
+
+fn sqlite_token_count(value: u64) -> i64 {
+    i64::try_from(value).expect("token count exceeds SQLite INTEGER range")
 }
 
 fn load_source_files(conn: &Connection) -> HashMap<(Source, String), SourceFileState> {

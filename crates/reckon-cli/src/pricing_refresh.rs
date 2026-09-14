@@ -13,6 +13,7 @@ pub fn fetch_and_cache_pricing(cache_path: &Path) -> Result<usize, Box<dyn std::
         fs::create_dir_all(parent)?;
     }
 
+    install_default_crypto_provider();
     let response = minreq::get(LITELLM_PRICING_URL).send()?;
 
     if response.status_code < 200 || response.status_code >= 300 {
@@ -26,6 +27,10 @@ pub fn fetch_and_cache_pricing(cache_path: &Path) -> Result<usize, Box<dyn std::
     fs::rename(&temp_path, cache_path)?;
 
     Ok(model_count(body))
+}
+
+fn install_default_crypto_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 /// Count model entries in a `LiteLLM` pricing payload, excluding the
