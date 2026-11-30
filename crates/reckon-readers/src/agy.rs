@@ -701,7 +701,7 @@ mod tests {
 
         let second = &events[1];
         assert_eq!(second.dedup_key, format!("{id}:1"));
-        assert_eq!(second.model.as_str(), "gemini-4-neon");
+        assert_eq!(second.model.as_str(), "google/gemini-4-neon");
         assert_eq!(second.timestamp_secs, i64::try_from(nov).unwrap());
         assert_eq!(second.month, YearMonth::new(2026, 11));
         assert_eq!(second.tokens.output, 3);
