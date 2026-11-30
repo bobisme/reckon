@@ -82,6 +82,17 @@ fn gemini_canonical(raw: &str) -> Option<ModelSlug> {
     // duplicates (vertex_ai/..., openrouter/google/..., gemini/...). Order
     // matters: longer prefixes must come first.
     let families: &[(&str, &str)] = &[
+        // Gemini-4 pricing is indexed as `google/<name>` (from the
+        // `vertex_ai/` and `gemini/` LiteLLM keys). The `-cyber-permissive`
+        // variants carry their own, higher rates for argon/carbon, so they
+        // must precede their base names.
+        ("gemini-4-argon-cyber-permissive", "google/gemini-4-argon-cyber-permissive"),
+        ("gemini-4-carbon-cyber-permissive", "google/gemini-4-carbon-cyber-permissive"),
+        ("gemini-4-neon-cyber-permissive", "google/gemini-4-neon-cyber-permissive"),
+        ("gemini-4-argon", "google/gemini-4-argon"),
+        ("gemini-4-carbon", "google/gemini-4-carbon"),
+        ("gemini-4-hydrogen", "google/gemini-4-hydrogen"),
+        ("gemini-4-neon", "google/gemini-4-neon"),
         ("gemini-3.1-pro-preview", "gemini-3.1-pro-preview"),
         ("gemini-3.1-flash-image-preview", "gemini-3.1-flash-image-preview"),
         ("gemini-3.1-flash-lite-preview", "gemini-3.1-flash-lite-preview"),
@@ -297,6 +308,16 @@ mod tests {
     fn opencode_without_provider_passes_through() {
         let slug = canonical(Source::OpenCode, "gpt-5.2", None);
         assert_eq!(slug.as_str(), "gpt-5.2");
+    }
+
+    #[test]
+    fn gemini_4_family_maps_to_google_slugs() {
+        let slug = canonical(Source::Agy, "gemini-4-neon", Some("google"));
+        assert_eq!(slug.as_str(), "google/gemini-4-neon");
+        let slug = canonical(Source::Agy, "gemini-4-hydrogen", Some("google"));
+        assert_eq!(slug.as_str(), "google/gemini-4-hydrogen");
+        let slug = canonical(Source::Gemini, "gemini-4-neon-cyber-permissive", None);
+        assert_eq!(slug.as_str(), "google/gemini-4-neon-cyber-permissive");
     }
 
     #[test]
