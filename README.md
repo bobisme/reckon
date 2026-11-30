@@ -10,7 +10,7 @@ agent on your machine — plus OpenRouter.
 ## What it does
 
 `reckon` reads the session logs that Claude Code, Codex CLI, Gemini CLI,
-Pi, and OpenCode write to disk, fetches your OpenRouter activity, and
+Antigravity (`agy`), Pi, and OpenCode write to disk, fetches your OpenRouter activity, and
 prints one table:
 
 - **Monthly aggregation** across all sources.
@@ -68,6 +68,7 @@ OpenRouter balance: $43.17 (used $156.83 of $200.00 purchased)
 | Claude Code  | `~/.claude/projects/<encoded-cwd>/*.jsonl`                      |
 | Codex CLI    | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`                  |
 | Gemini CLI   | `~/.gemini/tmp/<hash>/chats/session-*.json`                     |
+| Antigravity  | `~/.gemini/antigravity-cli/conversations/*.db` (`agy`)          |
 | Pi           | `~/.pi/agent/sessions/<encoded-cwd>/*.jsonl` + index SQLite     |
 | OpenCode     | `~/.local/share/opencode/opencode.db`                           |
 | OpenRouter   | `https://openrouter.ai/api/v1/{activity,credits}` (your data)   |

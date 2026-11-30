@@ -284,8 +284,7 @@ fn collect_walkdir_sessions(jsonl_paths: &[PathBuf]) -> io::Result<Vec<PiSession
             .parent()
             .and_then(|p| p.file_name())
             .and_then(|name| name.to_str())
-            .map(decode_project_name)
-            .unwrap_or_default();
+            .map_or_default(decode_project_name);
 
         let last_modified = file_modified_secs(path)?;
 

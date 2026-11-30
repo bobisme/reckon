@@ -1,3 +1,4 @@
+pub mod agy;
 pub mod claude;
 pub mod codex;
 pub mod gemini;
@@ -567,6 +568,7 @@ fn load_source_files(conn: &Connection) -> HashMap<(Source, String), SourceFileS
                 "claude" => Source::Claude,
                 "codex" => Source::Codex,
                 "gemini" => Source::Gemini,
+                "agy" => Source::Agy,
                 "pi" => Source::Pi,
                 "opencode" => Source::OpenCode,
                 "openrouter" => Source::OpenRouter,
@@ -615,6 +617,7 @@ fn load_events(conn: &Connection) -> Vec<UsageEvent> {
                 "claude" => Source::Claude,
                 "codex" => Source::Codex,
                 "gemini" => Source::Gemini,
+                "agy" => Source::Agy,
                 "pi" => Source::Pi,
                 "opencode" => Source::OpenCode,
                 "openrouter" => Source::OpenRouter,
@@ -1619,6 +1622,7 @@ mod tests {
 
     #[test]
     fn cache_strategy_correct_per_source() {
+        use crate::agy::AgyReader;
         use crate::claude::ClaudeReader;
         use crate::codex::CodexReader;
         use crate::gemini::GeminiReader;
@@ -1639,6 +1643,7 @@ mod tests {
             GeminiReader::new().cache_strategy(),
             CacheStrategy::NeverCache
         );
+        assert_eq!(AgyReader::new().cache_strategy(), CacheStrategy::NeverCache);
         assert_eq!(
             OpenCodeReader::new().cache_strategy(),
             CacheStrategy::SqlCursor

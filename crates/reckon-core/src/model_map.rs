@@ -10,7 +10,7 @@ pub fn canonical(source: Source, raw: &str, provider: Option<&str>) -> ModelSlug
         if let Some(slug) = openai_canonical(raw) {
             return slug;
         }
-    } else if source == Source::Gemini {
+    } else if source == Source::Gemini || source == Source::Agy {
         if let Some(slug) = gemini_canonical(raw) {
             return slug;
         }

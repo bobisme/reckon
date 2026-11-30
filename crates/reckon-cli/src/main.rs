@@ -17,6 +17,7 @@ use reckon_core::{
 };
 use reckon_readers::claude::ClaudeReader;
 use reckon_readers::codex::CodexReader;
+use reckon_readers::agy::AgyReader;
 use reckon_readers::gemini::GeminiReader;
 use reckon_readers::opencode::OpenCodeReader;
 use reckon_readers::openrouter::{self, OpenRouterReader};
@@ -57,7 +58,7 @@ struct Cli {
 
     /// Restrict which Readers run (comma-separated)
     ///
-    /// Valid values: claude, codex, gemini, opencode, openrouter, pi.
+    /// Valid values: claude, codex, gemini, agy, opencode, openrouter, pi.
     /// Default: each source whose data directory exists on disk (or for `OpenRouter`, whose key resolves).
     #[arg(long, value_delimiter = ',')]
     source: Option<Vec<String>>,
@@ -224,6 +225,11 @@ fn source_is_available(source: Source) -> bool {
             let path = home.join(".gemini");
             path.exists()
         }
+        Source::Agy => {
+            let path = env::var("AGY_HOME")
+                .map_or_else(|_| home.join(".gemini/antigravity-cli"), PathBuf::from);
+            path.join("conversations").exists()
+        }
         Source::Pi => {
             let path = home.join(".pi");
             path.exists()
@@ -241,6 +247,7 @@ fn parse_source(name: &str) -> Result<Source, String> {
         "claude" => Ok(Source::Claude),
         "codex" => Ok(Source::Codex),
         "gemini" => Ok(Source::Gemini),
+        "agy" => Ok(Source::Agy),
         "opencode" => Ok(Source::OpenCode),
         "openrouter" => Ok(Source::OpenRouter),
         "pi" => Ok(Source::Pi),
@@ -249,7 +256,7 @@ fn parse_source(name: &str) -> Result<Source, String> {
 }
 
 fn format_source_error(unknown: &str) -> String {
-    let valid = ["claude", "codex", "gemini", "opencode", "openrouter", "pi"];
+    let valid = ["claude", "codex", "gemini", "agy", "opencode", "openrouter", "pi"];
     format!("unknown source: {} (valid: {})", unknown, valid.join(", "))
 }
 
@@ -339,6 +346,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Source::Claude,
                 Source::Codex,
                 Source::Gemini,
+                Source::Agy,
                 Source::OpenCode,
                 Source::OpenRouter,
                 Source::Pi,
@@ -403,6 +411,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Source::Claude => readers.push(Box::new(ClaudeReader::new())),
                 Source::Codex => readers.push(Box::new(CodexReader::new())),
                 Source::Gemini => readers.push(Box::new(GeminiReader::new())),
+                Source::Agy => readers.push(Box::new(AgyReader::new())),
                 Source::OpenCode => readers.push(Box::new(OpenCodeReader::new())),
                 Source::OpenRouter => readers.push(Box::new(OpenRouterReader::new())),
                 Source::Pi => readers.push(Box::new(PiReader::new())),
@@ -520,6 +529,7 @@ mod tests {
         assert_eq!(parse_source("claude").unwrap(), Source::Claude);
         assert_eq!(parse_source("codex").unwrap(), Source::Codex);
         assert_eq!(parse_source("gemini").unwrap(), Source::Gemini);
+        assert_eq!(parse_source("agy").unwrap(), Source::Agy);
         assert_eq!(parse_source("opencode").unwrap(), Source::OpenCode);
         assert_eq!(parse_source("openrouter").unwrap(), Source::OpenRouter);
         assert_eq!(parse_source("pi").unwrap(), Source::Pi);
