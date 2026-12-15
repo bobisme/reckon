@@ -1887,7 +1887,7 @@ dependencies = [
 
 [[package]]
 name = "reckon-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "asupersync",
  "clap",
@@ -1905,7 +1905,7 @@ dependencies = [
 
 [[package]]
 name = "reckon-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "filetime",
  "iana-time-zone",
@@ -1919,7 +1919,7 @@ dependencies = [
 
 [[package]]
 name = "reckon-readers"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "asupersync",
  "async-trait",
