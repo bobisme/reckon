@@ -25,7 +25,8 @@ If you want those, use [`ccusage`](https://github.com/ryoppippi/ccusage).
 ## Install
 
 ```bash
-cargo install reckon
+# not on crates.io: the `reckon` crate there is an unrelated project
+cargo install --git https://github.com/bobisme/reckon reckon-cli
 # or, from source:
 git clone https://github.com/bobisme/reckon
 cd reckon && cargo install --path crates/reckon-cli
@@ -84,11 +85,12 @@ source is silently skipped. Force a subset with `--source`.
 | `--since YYYY-MM`               | Inclusive lower bound                                                  |
 | `--until YYYY-MM`               | Inclusive upper bound                                                  |
 | `--source a,b,c`                | Restrict to a comma-separated list of sources                          |
-| `--by source,model,...`         | Group-by dimensions (default `source,model`; also `provider`, `project`) |
+| `--by source,model,...`         | Group-by dimensions: `source`, `model`, `provider`, `project` (default: none, or `source,model` with `--source`) |
 | `--json`                        | One JSON array on stdout; warnings on stderr                           |
 | `--no-color` / `--color=always` | Override the TTY auto-detection                                        |
-| `--offline`                     | Skip the weekly pricing refresh; use the vendored snapshot             |
-| `--verbose`                     | Log which sources were detected and skipped                            |
+| `--offline`                     | Skip the weekly pricing refresh; use the cached or vendored prices     |
+| `--tz local\|utc\|<IANA>`        | Time zone for month bucketing (default `local`)                        |
+| `--all-columns`                 | Show every token column (In, Out, Cache Wr, Cache Rd, Reasoning)       |
 
 ## Cost methodology
 
