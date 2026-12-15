@@ -1,6 +1,7 @@
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -651,11 +652,19 @@ fn file_modified_nanos(modified: SystemTime) -> Result<i64, io::Error> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "mtime too large for i64"))
 }
 
+#[cfg(unix)]
 fn file_change_nanos(metadata: &fs::Metadata) -> i64 {
     metadata
         .ctime()
         .saturating_mul(1_000_000_000)
         .saturating_add(metadata.ctime_nsec())
+}
+
+/// Windows has no inode change time; the last-write time serves the same
+/// cache-invalidation purpose.
+#[cfg(not(unix))]
+fn file_change_nanos(metadata: &fs::Metadata) -> i64 {
+    metadata.modified().ok().and_then(|m| file_modified_nanos(m).ok()).unwrap_or(0)
 }
 
 fn parse_iso8601_to_epoch(s: &str) -> Option<i64> {
@@ -1351,6 +1360,9 @@ mod tests {
         assert_eq!(events[0].tokens.output, 2);
     }
 
+    // Forges the mtime, so only the inode change time (Unix ctime) can see the
+    // rewrite; Windows falls back to the last-write time (see `file_change_nanos`).
+    #[cfg(unix)]
     #[test]
     fn rewrite_after_preflight_rolls_back_without_mixing_snapshots() {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -1509,6 +1521,9 @@ mod tests {
         assert_eq!(events[0].tokens.output, 10);
     }
 
+    // Forges the mtime, so only the inode change time (Unix ctime) can see the
+    // rewrite; Windows falls back to the last-write time (see `file_change_nanos`).
+    #[cfg(unix)]
     #[test]
     fn same_size_and_mtime_rewrite_requires_rebuild() {
         let tmp = tempfile::tempdir().expect("tempdir");
