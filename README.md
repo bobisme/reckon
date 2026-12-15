@@ -1,5 +1,7 @@
 # reckon
 
+![Reckon: a hooded clerk tips coins into one pan of a colossal balance against a stack of session-log scrolls in a vast archive hall. What your AI agents really cost, by the month.](docs/art/reckon.webp)
+
 Monthly token-usage and unsubsidized-cost tracker across every AI coding
 agent on your machine — plus OpenRouter.
 
