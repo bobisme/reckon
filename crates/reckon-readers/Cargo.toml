@@ -1,7 +1,12 @@
 [package]
 name = "reckon-readers"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Session-log readers (Claude Code, Codex, Gemini, Pi, OpenCode, OpenRouter) for reckon"
+keywords = ["llm", "tokens", "usage", "cost"]
+categories = ["development-tools"]
 
 [lints]
 workspace = true
@@ -13,7 +18,7 @@ futures = "0.3"
 # Minreq 3 selects one verifier. Enable only the platform verifier so HTTPS
 # works behind TLS-intercepting proxies whose CA is in the system store.
 minreq = { version = "3", features = ["https-rustls-probe"] }
-reckon-core = { path = "../reckon-core" }
+reckon-core = { version = "0.1.0", path = "../reckon-core" }
 regex = "1"
 rusqlite = { version = "0.40", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }

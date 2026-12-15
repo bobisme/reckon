@@ -1,7 +1,12 @@
 [package]
 name = "reckon-core"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Core types, pricing, cost math and cache for reckon: unsubsidized token-usage cost across AI coding agents"
+keywords = ["llm", "tokens", "usage", "cost"]
+categories = ["development-tools"]
 
 [lints]
 workspace = true
