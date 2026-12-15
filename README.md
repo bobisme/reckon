@@ -25,8 +25,8 @@ If you want those, use [`ccusage`](https://github.com/ryoppippi/ccusage).
 ## Install
 
 ```bash
-# not on crates.io: the `reckon` crate there is an unrelated project
-cargo install --git https://github.com/bobisme/reckon reckon-cli
+# the crate is `reckon-cli`; the `reckon` crate on crates.io is an unrelated project
+cargo install reckon-cli
 # or, from source:
 git clone https://github.com/bobisme/reckon
 cd reckon && cargo install --path crates/reckon-cli
