@@ -177,7 +177,7 @@ const ANSI_YELLOW: &str = "\x1b[33m";
 fn cache_path() -> PathBuf {
     let base = env::var("XDG_CACHE_HOME").map_or_else(
         |_| {
-            let mut p = PathBuf::from(env::var("HOME").expect("HOME not set"));
+            let mut p = home_dir();
             p.push(".cache");
             p
         },
@@ -187,12 +187,11 @@ fn cache_path() -> PathBuf {
 }
 
 fn pricing_cache_path() -> PathBuf {
-    let home = env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home).join(".cache/reckon/pricing.json")
+    home_dir().join(".cache/reckon/pricing.json")
 }
 
 fn home_dir() -> PathBuf {
-    env::var("HOME").map_or_else(|_| PathBuf::from("."), PathBuf::from)
+    reckon_core::home_dir()
 }
 
 /// Synchronously fetch `LiteLLM` pricing and overwrite the cache, then report the
