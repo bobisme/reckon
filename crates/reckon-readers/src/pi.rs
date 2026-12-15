@@ -161,7 +161,7 @@ impl Reader for PiReader {
 }
 
 fn home_dir() -> PathBuf {
-    env::var("HOME").map(PathBuf::from).expect("HOME not set")
+    reckon_core::home_dir()
 }
 
 fn should_use_sqlite_index(path: &Path, walk_entries: &[PathBuf]) -> bool {

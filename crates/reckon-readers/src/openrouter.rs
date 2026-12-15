@@ -134,7 +134,7 @@ pub fn build_http_client() -> HttpClient {
 /// Resolve the `OpenRouter` API key using the standard lookup chain.
 #[must_use]
 pub fn resolve_key() -> Option<String> {
-    resolve_key_inner(|k| env::var(k).ok(), default_config_path().as_deref())
+    resolve_key_inner(|k| env::var(k).ok(), Some(&default_config_path()))
 }
 
 /// Mask an `OpenRouter` API key for safe display in logs and error messages.
@@ -343,13 +343,11 @@ async fn fetch_activity_day(
         .collect())
 }
 
-fn default_config_path() -> Option<PathBuf> {
-    env::var("HOME").ok().map(|home| {
-        PathBuf::from(home)
-            .join(".config")
-            .join("reckon")
-            .join("config.toml")
-    })
+fn default_config_path() -> PathBuf {
+    reckon_core::home_dir()
+        .join(".config")
+        .join("reckon")
+        .join("config.toml")
 }
 
 fn resolve_key_inner(

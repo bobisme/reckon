@@ -1,9 +1,11 @@
 pub mod cache;
+pub mod home;
 pub mod model_map;
 pub mod pricing;
 pub mod tz;
 
 pub use cache::open_cache;
+pub use home::home_dir;
 pub use pricing::{
     Pricing, cost, is_pricing_cache_stale, load_pricing, load_pricing_fallback,
     load_pricing_from_cache,

@@ -50,7 +50,7 @@ impl GeminiReader {
 }
 
 fn home_dir() -> PathBuf {
-    env::var("HOME").map(PathBuf::from).expect("HOME not set")
+    reckon_core::home_dir()
 }
 
 #[async_trait]
