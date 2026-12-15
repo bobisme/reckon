@@ -819,6 +819,11 @@ mod tests {
                 while !thread_shutdown.load(Ordering::SeqCst) {
                     match listener.accept() {
                         Ok((stream, _)) => {
+                            // On Windows an accepted socket inherits the listener's
+                            // non-blocking mode; the handler expects blocking reads.
+                            stream
+                                .set_nonblocking(false)
+                                .expect("set blocking stream");
                             let fixtures = Arc::clone(&thread_fixtures);
                             let active = Arc::clone(&thread_active);
                             let max_active = Arc::clone(&thread_max_active);
