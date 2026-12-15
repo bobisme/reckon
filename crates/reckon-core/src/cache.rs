@@ -4,7 +4,14 @@ use std::time::Duration;
 
 use rusqlite::{Connection, Result};
 
-const CACHE_SCHEMA_VERSION: i32 = 4;
+const CACHE_SCHEMA_VERSION: i32 = 5;
+
+/// v5 derives Claude and Pi project names from each session's recorded `cwd`
+/// instead of the lossy folder-name decoding. Forget those sources' file
+/// offsets so the next scan re-reads every file from the start: the re-read
+/// events replace cached rows on `(source, dedup_key)`. Events whose session
+/// logs are already gone keep their rows, under the old project name.
+const V5_RESCAN_PROJECT_NAMES: &str = "DELETE FROM source_files WHERE source IN ('claude', 'pi');";
 
 /// # Panics
 ///
@@ -66,9 +73,10 @@ fn migrate_schema_under_lock(conn: &Connection) {
                 INSERT OR REPLACE INTO source_files
                     (source, path, mtime_ns, size_bytes, last_offset, prefix_hash, change_ns)
                     VALUES ('codex', '__reckon_source_rebuild_v4__', -1, -1, 0, NULL, -1);
+                {V5_RESCAN_PROJECT_NAMES}
                 PRAGMA user_version = {CACHE_SCHEMA_VERSION};"
             ))
-            .unwrap_or_else(|error| panic!("failed to migrate cache schema to v4: {error}"));
+            .unwrap_or_else(|error| panic!("failed to migrate cache schema to v5: {error}"));
         }
         2 => {
             // Existing rows default to 0, which
@@ -84,9 +92,10 @@ fn migrate_schema_under_lock(conn: &Connection) {
                 INSERT OR REPLACE INTO source_files
                     (source, path, mtime_ns, size_bytes, last_offset, prefix_hash, change_ns)
                     VALUES ('codex', '__reckon_source_rebuild_v4__', -1, -1, 0, NULL, -1);
+                {V5_RESCAN_PROJECT_NAMES}
                 PRAGMA user_version = {CACHE_SCHEMA_VERSION};"
             ))
-            .unwrap_or_else(|error| panic!("failed to migrate cache schema to v4: {error}"));
+            .unwrap_or_else(|error| panic!("failed to migrate cache schema to v5: {error}"));
         }
         3 => {
             let identity_columns = source_file_identity_migration(conn);
@@ -95,9 +104,17 @@ fn migrate_schema_under_lock(conn: &Connection) {
                 INSERT OR REPLACE INTO source_files
                     (source, path, mtime_ns, size_bytes, last_offset, prefix_hash, change_ns)
                     VALUES ('codex', '__reckon_source_rebuild_v4__', -1, -1, 0, NULL, -1);
+                {V5_RESCAN_PROJECT_NAMES}
                 PRAGMA user_version = {CACHE_SCHEMA_VERSION};"
             ))
-            .unwrap_or_else(|error| panic!("failed to migrate cache schema to v4: {error}"));
+            .unwrap_or_else(|error| panic!("failed to migrate cache schema to v5: {error}"));
+        }
+        4 => {
+            conn.execute_batch(&format!(
+                "{V5_RESCAN_PROJECT_NAMES}
+                PRAGMA user_version = {CACHE_SCHEMA_VERSION};"
+            ))
+            .unwrap_or_else(|error| panic!("failed to migrate cache schema to v5: {error}"));
         }
         other => {
             panic!("unsupported cache schema version: {other}");
@@ -322,8 +339,18 @@ mod tests {
             codex_events, 1,
             "migration deleted the fallback Codex event"
         );
+        let claude_events: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM events WHERE source = 'claude'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count Claude events");
         assert_eq!(marker, 1, "migration did not request a Codex rebuild");
-        assert_eq!(claude_files, 1, "migration removed an unrelated cursor");
+        // v5 resets Claude cursors so project names are re-derived; it must
+        // not drop the cached Claude events themselves.
+        assert_eq!(claude_files, 0, "v5 did not reset the Claude cursor");
+        assert_eq!(claude_events, 1, "migration deleted a cached Claude event");
     }
 
     #[test]
@@ -508,6 +535,52 @@ mod tests {
             .query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))
             .expect("read journal mode");
         assert_eq!(mode.to_lowercase(), "wal");
+        conn.close().expect("close db");
+    }
+
+    #[test]
+    fn v4_migration_rescans_claude_and_pi_but_keeps_events() {
+        let dir = tempdir().expect("temp dir");
+        let path = dir.path().join("index.sqlite");
+
+        {
+            let conn = open_cache(&path);
+            for source in ["claude", "pi", "codex"] {
+                conn.execute(
+                    "INSERT INTO source_files (source, path, mtime_ns, size_bytes, last_offset) \
+                     VALUES (?1, ?2, 1, 10, 10)",
+                    params![source, format!("/logs/{source}.jsonl")],
+                )
+                .expect("insert source file");
+                conn.execute(
+                    "INSERT INTO events (source, dedup_key, month, model, provider, project) \
+                     VALUES (?1, 'req_1', '2026-05', 'm', 'p', '/home/bob/advent/of/code')",
+                    params![source],
+                )
+                .expect("insert event");
+            }
+            conn.pragma_update(None, "user_version", 4)
+                .expect("set version to 4");
+            conn.close().expect("close db");
+        }
+
+        let conn = open_cache(&path);
+        let version = current_user_version(&conn).expect("read migrated version");
+        assert_eq!(version, CACHE_SCHEMA_VERSION);
+
+        let tracked: Vec<String> = conn
+            .prepare("SELECT source FROM source_files ORDER BY source")
+            .expect("prepare source files query")
+            .query_map([], |row| row.get(0))
+            .expect("query source files")
+            .collect::<Result<_>>()
+            .expect("read source files");
+        assert_eq!(tracked, ["codex"], "only claude and pi offsets are reset");
+
+        let events: i64 = conn
+            .query_row("SELECT count(*) FROM events", [], |row| row.get(0))
+            .expect("count events");
+        assert_eq!(events, 3, "no cached events are deleted");
         conn.close().expect("close db");
     }
 

@@ -1,3 +1,5 @@
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs, io};
@@ -51,8 +53,72 @@ fn home_dir() -> PathBuf {
     reckon_core::home_dir()
 }
 
+/// Lines read from the head of each session file while looking for `cwd`.
+const CWD_SCAN_LINES: usize = 64;
+
+/// Session files consulted per project folder before settling for a `cwd`
+/// that does not match the folder name.
+const CWD_SCAN_FILES: usize = 16;
+
+/// Claude Code names each project folder after the directory the session
+/// was launched in, with every character other than an ASCII letter or digit
+/// replaced by `-`. The mapping is not reversible.
+fn encode_project_dir(cwd: &str) -> String {
+    cwd.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+/// Lossy fallback for folders whose sessions carry no `cwd`: dashes, dots,
+/// spaces and drive letters all come back as `/`.
 fn decode_project_name(dir_name: &str) -> String {
     dir_name.replace('-', "/")
+}
+
+#[derive(Deserialize)]
+struct CwdLine {
+    cwd: Option<String>,
+}
+
+/// Find the real project path for one project folder.
+///
+/// Session lines carry the working directory as `cwd`. A session can change
+/// directory, so prefer the first `cwd` that encodes to the folder name (the
+/// launch directory), then any `cwd`, then the lossy decoding.
+fn resolve_project_name(dir_name: &str, files: &[PathBuf]) -> String {
+    let mut first_seen: Option<String> = None;
+    for path in files.iter().take(CWD_SCAN_FILES) {
+        let Ok(file) = File::open(path) else { continue };
+        for line in BufReader::new(file).lines().take(CWD_SCAN_LINES) {
+            let Ok(line) = line else { break };
+            let Ok(CwdLine { cwd: Some(cwd) }) = serde_json::from_str::<CwdLine>(&line) else {
+                continue;
+            };
+            if cwd.is_empty() {
+                continue;
+            }
+            if encode_project_dir(&cwd) == dir_name {
+                return cwd;
+            }
+            first_seen.get_or_insert(cwd);
+        }
+    }
+    first_seen.unwrap_or_else(|| decode_project_name(dir_name))
+}
+
+/// The project name for one folder, resolved only when a file in it has to be
+/// read, so warm runs over unchanged files open nothing extra.
+struct ProjectName<'a> {
+    dir_name: &'a str,
+    files: &'a [PathBuf],
+    resolved: Option<String>,
+}
+
+impl ProjectName<'_> {
+    fn get(&mut self) -> &str {
+        self.resolved
+            .get_or_insert_with(|| resolve_project_name(self.dir_name, self.files))
+    }
 }
 
 #[async_trait]
@@ -80,13 +146,18 @@ impl Reader for ClaudeReader {
             if !dir_path.is_dir() {
                 continue;
             }
-            let project_name = dir_entry.file_name().to_string_lossy().into_owned();
-            let project = decode_project_name(&project_name);
+            let dir_name = dir_entry.file_name().to_string_lossy().into_owned();
 
-            let jsonl_files = find_jsonl_files(&dir_path);
+            let mut jsonl_files = find_jsonl_files(&dir_path);
+            jsonl_files.sort();
+            let mut project = ProjectName {
+                dir_name: &dir_name,
+                files: &jsonl_files,
+                resolved: None,
+            };
 
-            for file_path in jsonl_files {
-                match scan_jsonl_file(&file_path, &project, cx, sink).await {
+            for file_path in &jsonl_files {
+                match scan_jsonl_file(file_path, &mut project, cx, sink).await {
                     Ok(()) => {}
                     Err(ScanError::Sink(SinkError::Cancelled)) => {
                         return Outcome::Cancelled(
@@ -149,7 +220,7 @@ enum ScanError {
 
 async fn scan_jsonl_file(
     path: &Path,
-    project: &str,
+    project: &mut ProjectName<'_>,
     cx: &Cx,
     sink: &Sink,
 ) -> Result<(), ScanError> {
@@ -167,6 +238,7 @@ async fn scan_jsonl_file(
     };
 
     let contents = read_jsonl_from_offset(path, start_offset).map_err(ScanError::Io)?;
+    let project = project.get();
 
     for line in contents.lines() {
         if line.is_empty() {
@@ -306,6 +378,122 @@ mod tests {
             decode_project_name("-home-bob-src-reckon"),
             "/home/bob/src/reckon"
         );
+    }
+
+    #[test]
+    fn encode_project_dir_matches_claude_code_folder_names() {
+        let cases = [
+            ("/home/bob/src/advent-of-code", "-home-bob-src-advent-of-code"),
+            ("/home/bob/My Project", "-home-bob-My-Project"),
+            ("/home/bob/.claude", "-home-bob--claude"),
+            ("C:\\Users\\bob\\src\\reckon", "C--Users-bob-src-reckon"),
+        ];
+        for (cwd, folder) in cases {
+            assert_eq!(encode_project_dir(cwd), folder, "{cwd}");
+        }
+    }
+
+    fn assistant_line(req_id: &str, secs: u32, cwd: Option<&str>) -> String {
+        let cwd = cwd.map_or_else(String::new, |cwd| {
+            format!("\"cwd\":{},", serde_json::to_string(cwd).expect("encode cwd"))
+        });
+        format!(
+            "{{{cwd}\"message\":{{\"model\":\"claude-sonnet-4-6-20250514\",\"usage\":{{\"input_tokens\":1,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":1}},\"id\":\"msg_{req_id}\"}},\"requestId\":\"{req_id}\",\"type\":\"assistant\",\"timestamp\":\"2026-05-11T10:00:{secs:02}.000Z\"}}\n"
+        )
+    }
+
+    fn scan_projects(root: PathBuf) -> Vec<UsageEvent> {
+        run_on_lab(11, move |cx| {
+            Box::pin(async move {
+                run_readers(&cx, vec![Box::new(ClaudeReader::with_root(root))]).await
+            })
+        })
+    }
+
+    #[test]
+    fn project_name_comes_from_session_cwd_not_folder_decoding() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let project_dir = tmp
+            .path()
+            .join("projects")
+            .join("-home-bob-src-advent-of-code");
+        fs::create_dir_all(&project_dir).expect("create dirs");
+        fs::write(
+            project_dir.join("s.jsonl"),
+            assistant_line("req_1", 1, Some("/home/bob/src/advent-of-code")),
+        )
+        .expect("write jsonl");
+
+        let events = scan_projects(tmp.path().to_path_buf());
+
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].project.as_deref(),
+            Some("/home/bob/src/advent-of-code")
+        );
+    }
+
+    #[test]
+    fn project_name_prefers_the_launch_directory_over_a_later_cd() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let project_dir = tmp.path().join("projects").join("-work-a-b");
+        fs::create_dir_all(&project_dir).expect("create dirs");
+        // The session moved into a subdirectory before the first line that
+        // matches the folder; every event still belongs to the launch dir.
+        let body = [
+            assistant_line("req_1", 1, Some("/work/a-b/sub")),
+            assistant_line("req_2", 2, Some("/work/a-b")),
+        ]
+        .concat();
+        fs::write(project_dir.join("s.jsonl"), body).expect("write jsonl");
+
+        let events = scan_projects(tmp.path().to_path_buf());
+
+        assert_eq!(events.len(), 2);
+        for event in &events {
+            assert_eq!(event.project.as_deref(), Some("/work/a-b"));
+        }
+    }
+
+    #[test]
+    fn appended_tail_without_cwd_keeps_the_resolved_project_name() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let project_dir = tmp.path().join("projects").join("-home-bob-My-Project");
+        fs::create_dir_all(&project_dir).expect("create dirs");
+        let session_path = project_dir.join("s.jsonl");
+        fs::write(
+            &session_path,
+            assistant_line("req_1", 1, Some("/home/bob/My Project")),
+        )
+        .expect("write jsonl");
+        set_mtime(&session_path, 100);
+
+        let cache_dir = TempDir::new().expect("temp cache dir");
+        let cache_path = cache_dir.path().join("index.sqlite");
+        let scan = |seed: u64| {
+            let cache_path = cache_path.clone();
+            let root = tmp.path().to_path_buf();
+            run_on_lab(seed, move |cx| {
+                Box::pin(async move {
+                    let reader = ClaudeReader::with_root(root);
+                    run_readers_with_cache(&cx, vec![Box::new(reader)], &cache_path).await
+                })
+            })
+        };
+        assert_eq!(scan(12).len(), 1);
+
+        // The second scan reads only the appended line, which has no `cwd`.
+        let mut body = fs::read_to_string(&session_path).expect("read jsonl");
+        body.push_str(&assistant_line("req_2", 2, None));
+        fs::write(&session_path, body).expect("append jsonl");
+        set_mtime(&session_path, 200);
+
+        let events = scan(13);
+
+        assert_eq!(events.len(), 2);
+        for event in &events {
+            assert_eq!(event.project.as_deref(), Some("/home/bob/My Project"));
+        }
     }
 
     #[test]

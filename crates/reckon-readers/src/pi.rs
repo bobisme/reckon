@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::env;
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -299,8 +299,32 @@ fn collect_walkdir_sessions(jsonl_paths: &[PathBuf]) -> io::Result<Vec<PiSession
     Ok(tuples)
 }
 
+/// Lossy fallback for a Pi session folder name such as
+/// `--home-bob-src-project--`: Pi strips the leading separator, maps `/`,
+/// `\` and `:` to `-`, and wraps the result in `--`. Prefer the session
+/// header's `cwd` (see [`session_header_cwd`]).
 fn decode_project_name(encoded: &str) -> String {
-    encoded.replace('-', "/")
+    let inner = encoded.strip_prefix("--").unwrap_or(encoded);
+    let inner = inner.strip_suffix("--").unwrap_or(inner);
+    format!("/{}", inner.replace('-', "/"))
+}
+
+#[derive(Deserialize)]
+struct PiSessionHeader {
+    r#type: String,
+    cwd: Option<String>,
+}
+
+/// The working directory recorded in a Pi session file's header line.
+fn session_header_cwd(path: &Path) -> Option<String> {
+    let file = fs::File::open(path).ok()?;
+    let mut line = String::new();
+    BufReader::new(file).read_line(&mut line).ok()?;
+    let header: PiSessionHeader = serde_json::from_str(line.trim_end()).ok()?;
+    if header.r#type != "session" {
+        return None;
+    }
+    header.cwd.filter(|cwd| !cwd.is_empty())
 }
 
 fn file_modified_secs(path: &Path) -> io::Result<i64> {
@@ -418,6 +442,7 @@ async fn scan_pi_session_file(
 
     let contents =
         read_jsonl_from_offset(&tuple.session_path, start_offset).map_err(ScanError::Io)?;
+    let project = session_header_cwd(&tuple.session_path).unwrap_or_else(|| tuple.cwd.clone());
 
     for line in contents.lines() {
         if line.is_empty() {
@@ -466,7 +491,7 @@ async fn scan_pi_session_file(
             timestamp_secs,
             model: canonical_model,
             provider,
-            project: Some(tuple.cwd.clone()),
+            project: Some(project.clone()),
             tokens: TokenCounts {
                 input: usage.input.unwrap_or(0),
                 output: usage.output.unwrap_or(0),
@@ -732,6 +757,45 @@ mod tests {
         let tuples = locator.list_session_tuples().expect("scan sessions");
 
         assert!(tuples.is_empty());
+    }
+
+    #[test]
+    fn decode_project_name_strips_the_dash_wrapper() {
+        assert_eq!(
+            decode_project_name("--home-bob-src-project--"),
+            "/home/bob/src/project"
+        );
+    }
+
+    #[test]
+    fn project_name_comes_from_session_header_cwd() {
+        let tmp = create_pi_root();
+        let root = tmp.path().join(".pi");
+        let session_path = root
+            .join("agent")
+            .join("sessions")
+            .join("--home-bob-src-advent-of-code--")
+            .join("s.jsonl");
+        fs::create_dir_all(session_path.parent().expect("parent")).expect("create dirs");
+        fs::write(
+            &session_path,
+            concat!(
+                "{\"type\":\"session\",\"version\":3,\"id\":\"s\",\"timestamp\":\"2026-05-11T00:00:00.000Z\",\"cwd\":\"/home/bob/src/advent-of-code\"}\n",
+                "{\"type\":\"message\",\"id\":\"m1\",\"timestamp\":\"2026-05-11T00:00:01.000Z\",\"message\":{\"role\":\"assistant\",\"provider\":\"anthropic\",\"model\":\"claude-haiku-4-5\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0}}}\n",
+            ),
+        )
+        .expect("write session");
+
+        let reader = PiReader::with_root(root);
+        let events: Vec<UsageEvent> = run_on_lab(21, move |cx| {
+            Box::pin(async move { run_readers(&cx, vec![Box::new(reader)]).await })
+        });
+
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].project.as_deref(),
+            Some("/home/bob/src/advent-of-code")
+        );
     }
 
     #[test]
