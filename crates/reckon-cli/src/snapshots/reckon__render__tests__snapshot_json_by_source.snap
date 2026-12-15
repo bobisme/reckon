@@ -6,7 +6,7 @@ expression: out
   {
     "cache_read": 200000,
     "cache_write": 15000,
-    "cost_usd": 0.0,
+    "cost_usd": 0.92625,
     "input": 120000,
     "month": "2026-05",
     "output": 30000,
@@ -16,7 +16,7 @@ expression: out
   {
     "cache_read": 0,
     "cache_write": 0,
-    "cost_usd": 0.0,
+    "cost_usd": 0.6937500000000001,
     "input": 75000,
     "month": "2026-05",
     "output": 20000,
@@ -26,7 +26,7 @@ expression: out
   {
     "cache_read": 60000,
     "cache_write": 4000,
-    "cost_usd": 0.0,
+    "cost_usd": 0.333,
     "input": 45000,
     "month": "2026-05",
     "output": 11000,
@@ -36,7 +36,7 @@ expression: out
   {
     "cache_read": 0,
     "cache_write": 0,
-    "cost_usd": 0.0,
+    "cost_usd": 0.975,
     "input": 25000,
     "known_cost_usd": 1.65,
     "month": "2026-05",
@@ -47,7 +47,7 @@ expression: out
   {
     "cache_read": 260000,
     "cache_write": 19000,
-    "cost_usd": 0.0,
+    "cost_usd": 2.928,
     "input": 265000,
     "month": "2026-05",
     "output": 69000,
@@ -57,7 +57,7 @@ expression: out
   {
     "cache_read": 80000,
     "cache_write": 5000,
-    "cost_usd": 0.0,
+    "cost_usd": 1.86375,
     "input": 50000,
     "month": "2026-04",
     "output": 12000,
@@ -77,7 +77,7 @@ expression: out
   {
     "cache_read": 15000,
     "cache_write": 1000,
-    "cost_usd": 0.0,
+    "cost_usd": 0.06975,
     "input": 8000,
     "month": "2026-04",
     "output": 2500,
@@ -87,7 +87,7 @@ expression: out
   {
     "cache_read": 95000,
     "cache_write": 6000,
-    "cost_usd": 0.0,
+    "cost_usd": 1.9335,
     "input": 68000,
     "month": "2026-04",
     "output": 17500,

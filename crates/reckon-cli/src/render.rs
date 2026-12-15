@@ -1,14 +1,14 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use reckon_core::{
-    cost, ModelSlug, OpenRouterSummary, Pricing, Source, TokenCounts, UsageEvent, YearMonth,
+    ModelSlug, OpenRouterSummary, Pricing, Source, TokenCounts, UsageEvent, YearMonth,
 };
 use serde_json::Value;
 use tabled::builder::Builder;
 use tabled::settings::object::Columns;
 use tabled::settings::{Alignment, Style};
 
-use crate::report::{month_totals, AggregateKey, BySpec, Dimension};
+use crate::report::{aggregate_cost, month_totals, AggregateKey, BySpec, Dimension};
 
 const ANSI_COLOR_RESET: &str = "\x1b[0m";
 const ANSI_BLUE: &str = "\x1b[36m";
@@ -387,6 +387,10 @@ pub fn format_json(
     by: &BySpec,
 ) -> String {
     let (aggregated, totals) = aggregate_for_json(events, by);
+    // Price each event by its own model, then sum per row (as the table does).
+    // Pricing the aggregated row needs `model` in the key, so without
+    // `--by model` every cost came out as 0.
+    let costs = aggregate_cost(events, by, pricing);
     let months: Vec<YearMonth> = totals.keys().copied().collect();
     let mut rows: Vec<Value> = Vec::new();
 
@@ -398,23 +402,14 @@ pub fn format_json(
         month_entries.sort_by_key(|(key, _)| (*key).clone());
 
         for (key, bucket) in &month_entries {
-            let model_cost = key
-                .model
-                .as_ref()
-                .and_then(|m| pricing.get(m))
-                .map_or(0.0, |p| cost(&bucket.tokens, p));
-            rows.push(build_json_data_row(by, *month, key, bucket, model_cost));
+            let row_cost = costs.get(*key).copied().unwrap_or(0.0);
+            rows.push(build_json_data_row(by, *month, key, bucket, row_cost));
         }
 
         let total_tokens = &totals[month];
         let total_cost: f64 = month_entries
             .iter()
-            .map(|(key, bucket)| {
-                key.model
-                    .as_ref()
-                    .and_then(|m| pricing.get(m))
-                    .map_or(0.0, |p| cost(&bucket.tokens, p))
-            })
+            .map(|(key, _)| costs.get(*key).copied().unwrap_or(0.0))
             .sum();
 
         let mut total_obj = serde_json::Map::new();
@@ -699,5 +694,35 @@ mod tests {
         let by = BySpec::parse("source").expect("valid");
         let out = format_json(&events, &pricing, None, &by);
         insta::assert_snapshot!(out);
+    }
+
+    /// Month totals must not depend on the breakdown: without `model` in
+    /// `--by`, rows used to be priced as $0.
+    #[test]
+    fn json_total_cost_is_independent_of_breakdown() {
+        fn month_totals(json: &str) -> Vec<(String, f64)> {
+            let rows: Vec<Value> = serde_json::from_str(json).expect("valid json");
+            rows.iter()
+                .filter(|r| r["source"] == "TOTAL")
+                .map(|r| {
+                    (
+                        r["month"].as_str().expect("month").to_owned(),
+                        r["cost_usd"].as_f64().expect("cost"),
+                    )
+                })
+                .collect()
+        }
+        let events = fixture_events();
+        let pricing = fixture_pricing();
+        let by_model = month_totals(&format_json(&events, &pricing, None, &BySpec::parse("model").expect("valid")));
+        assert!(by_model.iter().any(|(_, c)| *c > 0.0));
+        for spec in ["source", "project", "provider", "source,project"] {
+            let other = month_totals(&format_json(&events, &pricing, None, &BySpec::parse(spec).expect("valid")));
+            assert_eq!(other.len(), by_model.len(), "{spec}");
+            for ((m1, c1), (m2, c2)) in by_model.iter().zip(&other) {
+                assert_eq!(m1, m2, "{spec}");
+                assert!((c1 - c2).abs() < 1e-9, "{spec}: {m1} {c1} vs {c2}");
+            }
+        }
     }
 }
