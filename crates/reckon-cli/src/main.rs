@@ -33,7 +33,7 @@ enum ColorMode {
 use report::BySpec;
 
 #[derive(Parser)]
-#[command(name = "reckon")]
+#[command(name = "reckon", version)]
 #[command(about = "Monthly AI usage tracker with unsubsidized cost breakdown")]
 #[command(long_about = None)]
 // These bools are independent CLI flags parsed by clap, not a state machine;
