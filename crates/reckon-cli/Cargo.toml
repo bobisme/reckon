@@ -21,8 +21,8 @@ tempfile = "3"
 insta = { version = "1", features = ["json"] }
 
 [dependencies]
-reckon-core = { version = "0.1.1", path = "../reckon-core" }
-reckon-readers = { version = "0.1.1", path = "../reckon-readers" }
+reckon-core = { version = "0.1.2", path = "../reckon-core" }
+reckon-readers = { version = "0.1.2", path = "../reckon-readers" }
 asupersync = { version = "0.5", default-features = false, features = ["tls", "tls-native-roots", "tls-webpki-roots", "proc-macros"] }
 tabled = { version = "0.22", features = ["ansi"] }
 # Minreq 3 selects one verifier. Enable only the platform verifier so HTTPS

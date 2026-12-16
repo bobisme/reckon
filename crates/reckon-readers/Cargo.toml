@@ -18,7 +18,7 @@ futures = "0.3"
 # Minreq 3 selects one verifier. Enable only the platform verifier so HTTPS
 # works behind TLS-intercepting proxies whose CA is in the system store.
 minreq = { version = "3", features = ["https-rustls-probe"] }
-reckon-core = { version = "0.1.1", path = "../reckon-core" }
+reckon-core = { version = "0.1.2", path = "../reckon-core" }
 regex = "1"
 rusqlite = { version = "0.40", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
